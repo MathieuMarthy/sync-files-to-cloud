@@ -207,9 +207,15 @@ Stop-ScheduledTask -TaskName "Sync-files-task"
 <details>
 <summary>Linux Instructions (systemd)</summary>
 
-1. Create a systemd service file `/etc/systemd/system/sync-files.service`:
+1. Create the user systemd directory if it doesn't exist:
 
-don't forget to replace the paths and username
+```bash
+mkdir -p ~/.config/systemd/user
+```
+
+2. Create a service file `~/.config/systemd/user/sync-files.service`:
+
+don't forget to replace the paths
 
 ```ini
 [Unit]
@@ -220,19 +226,17 @@ After = network.target
 ; replace the paths below with the project path
 ExecStart = /path/to/sync-files-to-cloud/venv/bin/python /path/to/sync-files-to-cloud/main.py
 WorkingDirectory = /path/to/sync-files-to-cloud
-; Replace 'your-username' with the appropriate user
-User = your-username
 Restart = on-failure
 
 [Install]
-WantedBy = multi-user.target
+WantedBy = default.target
 ```
 
-2. Enable and start the service:
+3. Enable and start the service:
 
 ```bash
-sudo systemctl enable sync-files.service
-sudo systemctl start sync-files.service
+systemctl --user enable sync-files.service
+systemctl --user start sync-files.service
 ```
 
 <br>
@@ -242,8 +246,8 @@ sudo systemctl start sync-files.service
 To stop and disable the service:
 
 ```bash
-sudo systemctl stop sync-files.service
-sudo systemctl disable sync-files.service
+systemctl --user stop sync-files.service
+systemctl --user disable sync-files.service
 ```
 
 #### Restart the application
@@ -251,7 +255,7 @@ sudo systemctl disable sync-files.service
 To restart the service:
 
 ```bash
-sudo systemctl restart sync-files.service
+systemctl --user restart sync-files.service
 ```
 
 </details>
