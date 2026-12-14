@@ -221,6 +221,12 @@ if __name__ == "__main__":
         import gui
 
         gui.main()
+    elif StateService.scheduler_running():
+        # only the window to show: run it here, a child would lose the AppImage mount when we exit
+        if "--minimized" not in sys.argv:
+            import gui
+
+            gui.main()
     else:
         if "--minimized" not in sys.argv:  # --minimized: autostart, scheduler only
             open_window()
