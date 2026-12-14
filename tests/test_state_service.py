@@ -14,6 +14,8 @@ def state_files(tmp_path, monkeypatch):
     monkeypatch.setattr(StateService, "STATE_FILE", str(tmp_path / "state.json"))
     monkeypatch.setattr(StateService, "SYNC_NOW_DIR", str(tmp_path / "sync_now"))
     monkeypatch.setattr(StateService, "LOCK_FILE", str(tmp_path / "scheduler.lock"))
+    monkeypatch.setattr(StateService, "PAUSE_FILE", str(tmp_path / "paused"))
+    monkeypatch.setattr(StateService, "QUIT_FILE", str(tmp_path / "quit"))
     yield
     schedule.clear()
 
@@ -54,6 +56,20 @@ def test_sync_requests():
     StateService.request_sync("a")
     assert sorted(StateService.pop_sync_requests()) == ["a", "b"]
     assert StateService.pop_sync_requests() == []
+
+
+def test_pause_and_quit_commands():
+    assert not StateService.is_paused()
+    StateService.set_paused(True)
+    assert StateService.is_paused()
+    StateService.set_paused(False)
+    StateService.set_paused(False)  # already resumed: no error
+    assert not StateService.is_paused()
+
+    assert not StateService.pop_quit_request()
+    StateService.request_quit()
+    assert StateService.pop_quit_request()
+    assert not StateService.pop_quit_request()
 
 
 def test_scheduler_lock_is_exclusive():

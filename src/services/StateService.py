@@ -10,6 +10,8 @@ from src import utils
 STATE_FILE = utils.path("state.json")  # {folder name: {status, last_sync, error}}, written by the scheduler
 SYNC_NOW_DIR = utils.path("sync_now")  # one empty file per folder to sync now, written by the window
 LOCK_FILE = utils.path("scheduler.lock")
+PAUSE_FILE = utils.path("paused")  # exists while syncing is paused, set by the tray menu or the window
+QUIT_FILE = utils.path("quit")  # written by the window to stop the scheduler
 
 _state_lock = threading.Lock()  # syncs also run from the notification thread
 
@@ -50,6 +52,33 @@ def pop_sync_requests() -> list[str]:
     for name in names:
         os.remove(os.path.join(SYNC_NOW_DIR, name))
     return names
+
+
+def is_paused() -> bool:
+    return os.path.exists(PAUSE_FILE)
+
+
+def set_paused(paused: bool):
+    if paused:
+        open(PAUSE_FILE, "w").close()
+    else:
+        _remove(PAUSE_FILE)
+
+
+def request_quit():
+    open(QUIT_FILE, "w").close()
+
+
+def pop_quit_request() -> bool:
+    return _remove(QUIT_FILE)
+
+
+def _remove(path: str) -> bool:
+    try:
+        os.remove(path)
+        return True
+    except FileNotFoundError:
+        return False
 
 
 def acquire_scheduler_lock():

@@ -89,3 +89,13 @@ def test_first_launch_writes_an_empty_config(tmp_path, monkeypatch):
     (tmp_path / "config.yaml").write_text("sync:\n  - edited\n")
     config.create_config_if_missing(str(tmp_path))  # never overwrites
     assert (tmp_path / "config.yaml").read_text() == "sync:\n  - edited\n"
+
+
+def test_set_tray(config_file):
+    ConfigService.set_tray(False)
+    config = yaml.safe_load(config_file.read_text())
+    assert list(config)[0] == "tray" and config["tray"] is False
+    assert _names(config_file) == ["a"]  # folders kept
+
+    ConfigService.set_tray(True)
+    assert yaml.safe_load(config_file.read_text())["tray"] is True

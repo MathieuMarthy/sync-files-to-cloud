@@ -11,7 +11,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
 
 from config import FoldersConfig, ProjectConfig  # noqa: E402
 from src import utils  # noqa: E402
@@ -234,6 +234,7 @@ class Window(Adw.ApplicationWindow):
             title_widget=Adw.ViewSwitcher(stack=stack, policy=Adw.ViewSwitcherPolicy.WIDE)
         )
         header.pack_start(_icon_button("list-add-symbolic", "Add a folder", self._add))
+        header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", tooltip_text="Menu", menu_model=self._menu()))
         self.banner = Adw.Banner(title="The scheduler is not running: start main.py to sync")
         view = Adw.ToolbarView(content=stack)
         view.add_top_bar(header)
@@ -243,6 +244,49 @@ class Window(Adw.ApplicationWindow):
 
         self.refresh()
         GLib.timeout_add_seconds(2, self.refresh)
+
+    def _menu(self) -> Gio.Menu:
+        """The tray menu, for when there is no tray icon; actions go to the scheduler through files."""
+        self.pause_action = Gio.SimpleAction.new_stateful("paused", None, GLib.Variant.new_boolean(StateService.is_paused()))
+        self.pause_action.connect("change-state", self._set_paused)
+        tray = Gio.SimpleAction.new_stateful("tray", None, GLib.Variant.new_boolean(ProjectConfig().tray))
+        tray.connect("change-state", self._set_tray)
+        sync_all = Gio.SimpleAction.new("sync-all", None)
+        sync_all.connect("activate", lambda *_: self._sync_all())
+        self.stop_action = Gio.SimpleAction.new("stop", None)
+        self.stop_action.connect("activate", lambda *_: self._stop())
+        for action in (self.pause_action, tray, sync_all, self.stop_action):
+            self.add_action(action)
+
+        menu = Gio.Menu()
+        scheduler = Gio.Menu()
+        scheduler.append("Pause syncing", "win.paused")
+        scheduler.append("Sync all now", "win.sync-all")
+        scheduler.append("Stop the scheduler", "win.stop")
+        menu.append_section(None, scheduler)
+        menu.append("Icon in the system tray", "win.tray")
+        return menu
+
+    def _set_paused(self, action: Gio.SimpleAction, value: GLib.Variant):
+        StateService.set_paused(value.get_boolean())
+        action.set_state(value)
+
+    def _set_tray(self, action: Gio.SimpleAction, value: GLib.Variant):
+        try:
+            ConfigService.set_tray(value.get_boolean())
+        except OSError as e:
+            return self.toasts.add_toast(Adw.Toast(title=str(e), use_markup=False))
+        action.set_state(value)
+        self.toasts.add_toast(Adw.Toast(title="Applies at the next start of the scheduler"))
+
+    def _sync_all(self):
+        for name in self.rows:
+            StateService.request_sync(name)
+        self.toasts.add_toast(Adw.Toast(title="Sync of all folders requested"))
+
+    def _stop(self):
+        StateService.request_quit()
+        self.toasts.add_toast(Adw.Toast(title="Scheduler stopping, launch the app again to restart it"))
 
     def _add(self):
         FolderDialog(None, self._reload).present(self)
@@ -263,7 +307,12 @@ class Window(Adw.ApplicationWindow):
         state = StateService.read_state()
         for name, row in self.rows.items():
             row.set_subtitle(_describe(state.get(name)))
-        self.banner.set_revealed(not StateService.scheduler_running())
+        running = StateService.scheduler_running()
+        self.banner.set_revealed(not running)
+        # pause and stop only reach a running scheduler (it clears both when it starts)
+        self.pause_action.set_enabled(running)
+        self.stop_action.set_enabled(running)
+        self.pause_action.set_state(GLib.Variant.new_boolean(StateService.is_paused()))  # also changed from the tray
         self._load_logs()
         return GLib.SOURCE_CONTINUE
 

@@ -31,6 +31,7 @@ class ProjectConfig:
 
     log_level: str = "WARN"
     log_file: str = "app.log"
+    tray: bool = True  # tray icon of the scheduler, read once at its start
 
     def __init__(self):
         self._load_config_yaml()
@@ -56,6 +57,7 @@ class ProjectConfig:
             logging_config = config["logging"]
             self.log_level = logging_config.get("level", self.log_level)
             self.log_file = logging_config.get("file_path", self.log_file)
+        self.tray = bool(config.get("tray", True))
 
 
 # Declare the Config class that loads folders configuration from a YAML file

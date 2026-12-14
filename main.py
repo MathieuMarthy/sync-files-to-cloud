@@ -146,40 +146,42 @@ def main():
     loop_thread.start()
 
     jobs = []
-    paused = threading.Event()
     quitting = threading.Event()
-
-    def toggle_pause():
-        if paused.is_set():
-            paused.clear()
-            logger.info("Syncing resumed")
-        else:
-            paused.set()
-            logger.info("Syncing paused")
+    # leftovers of a previous run: a pause does not outlive the scheduler, a quit asked while none ran is moot
+    StateService.set_paused(False)
+    StateService.pop_quit_request()
+    paused = False
 
     def sync_all():
         for folder, _ in jobs:
             StateService.request_sync(folder.name)
 
-    # menu actions run in the event loop thread: they only set flags or write requests
-    TrayService.start(
-        event_loop,
-        [
-            (lambda: "Open window", open_window),
-            (lambda: "Resume syncing" if paused.is_set() else "Pause syncing", toggle_pause),
-            (lambda: "Sync all now", sync_all),
-            (lambda: "Quit", quitting.set),
-        ],
-    )
+    if projectConfig.tray:
+        # menu actions run in the event loop thread: they only set flags or write requests
+        TrayService.start(
+            event_loop,
+            [
+                (lambda: "Open window", open_window),
+                (
+                    lambda: "Resume syncing" if StateService.is_paused() else "Pause syncing",
+                    lambda: StateService.set_paused(not StateService.is_paused()),
+                ),
+                (lambda: "Sync all now", sync_all),
+                (lambda: "Quit", quitting.set),
+            ],
+        )
 
     config_mtime = os.path.getmtime(CONFIG_FILE)
     jobs = apply_config([])
 
     try:
-        while not quitting.is_set():
+        while not quitting.is_set() and not StateService.pop_quit_request():
+            if StateService.is_paused() != paused:
+                paused = not paused
+                logger.info("Syncing paused" if paused else "Syncing resumed")
             # paused: no timer and no reload (it would sync new folders), resuming catches up;
             # an explicit sync request (window, "Sync all now") still runs
-            if not paused.is_set():
+            if not paused:
                 schedule.run_pending()
 
                 # config.yaml edited (by hand or by the window): reload it

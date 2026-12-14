@@ -1,3 +1,5 @@
+tray: true # icon in the system tray, read when the scheduler starts (its menu is also in the window)
+
 logging:
   level: "INFO"
   file_path: "app.log"

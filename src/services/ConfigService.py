@@ -48,6 +48,13 @@ def save_folder(old_name: str | None, entry: dict):
     _write(config)
 
 
+def set_tray(enabled: bool):
+    """The scheduler reads it at its next start."""
+    config = _read()
+    config.pop("tray", None)
+    _write({"tray": enabled, **config})  # at the top, easy to find by hand
+
+
 def delete_folder(name: str):
     config = _read()
     config["sync"] = [f for f in config["sync"] if f["name"] != name]
