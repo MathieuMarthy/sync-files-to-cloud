@@ -129,7 +129,7 @@ exclude_patterns:
 
 - **name**: Unique identifier for the sync folder
 - **cloud_provider**: Cloud storage provider ("GoogleDrive", "Git", or "ProtonDrive")
-- **sync_interval**: Time between syncs in seconds
+- **sync_interval**: Time between syncs in minutes
 - **compress**: Whether to compress files into a zip archive before upload
 - **local_path**: Absolute path to the local folder to sync
 - **remote_path**: Destination path in the cloud storage

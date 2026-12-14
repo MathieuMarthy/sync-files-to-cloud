@@ -168,6 +168,25 @@ def test_sync_folder_uncompressed(make_folder, tmp_path):
         assert args[2] == Path(folder.local_path)
 
 
+def test_sync_folder_uncompressed_several_directories(make_folder, tmp_path):
+    dir1 = tmp_path / "dir1"
+    dir2 = tmp_path / "dir2"
+    dir1.mkdir()
+    dir2.mkdir()
+    (dir1 / "a.txt").write_text("a")
+    (dir2 / "b.txt").write_text("b")
+
+    folder = make_folder(local_path=[str(dir1), str(dir2)], compress=False)
+    mock_dao = MagicMock()
+    with patch(
+        "src.services.SyncService.get_clouddao_from_cloud_enum",
+        return_value=mock_dao,
+    ):
+        SyncService(folder).sync_folder()
+        # paths are kept relative to the common parent, like in the zip
+        assert mock_dao.upload_files.call_args[0][2] == tmp_path
+
+
 def test_sync_folder_compressed(make_folder, tmp_path):
     f1 = tmp_path / "data.txt"
     f1.write_text("content")

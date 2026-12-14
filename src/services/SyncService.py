@@ -69,7 +69,7 @@ class SyncService:
             files = [zip_path]
             local_base_path = None  # No structure preservation needed for zip
         else:
-            local_base_path = Path(self.folder.local_path)
+            local_base_path = self._common_root()
 
         # Upload files, the zip is removed whatever happens
         try:
@@ -416,6 +416,20 @@ class SyncService:
 
         return filtered_files
 
+    def _common_root(self) -> Path | None:
+        """Folder the remote structure is relative to; None when the paths share none."""
+        if isinstance(self.folder.local_path, str):
+            return Path(self.folder.local_path)
+        try:
+            return Path(os.path.commonpath(self.folder.local_path))
+        except ValueError:
+            # No common path (e.g., different drives on Windows)
+            logger.warning(
+                f"'{self.folder.name}': no common path between its directories, "
+                "the folder structure is not kept as is."
+            )
+            return None
+
     def _compress_files(self, files_to_compress: list[Path]) -> str:
         # /tmp is often a tmpfs (RAM): temp_dir lets the user pick a folder on disk
         temp_dir = self.folder.temp_dir or tempfile.gettempdir()
@@ -424,18 +438,7 @@ class SyncService:
         zip_name = f"{self.folder.name}.zip"
         zip_path = os.path.join(temp_dir, zip_name)
 
-        common_path = None
-        if isinstance(self.folder.local_path, list):
-            try:
-                common_path = Path(os.path.commonpath(self.folder.local_path))
-            except ValueError:
-                # No common path (e.g., different drives on Windows), use absolute paths
-                logger.warning(
-                    "No common path found for directories. Zip archive will store "
-                    "absolute paths, which may cause unexpected directory structures "
-                    "when extracting."
-                )
-                common_path = None
+        common_path = self._common_root() if isinstance(self.folder.local_path, list) else None
 
         # Create the zip file
         logger.debug(f"Compressing {len(files_to_compress)} files to '{zip_path}'")

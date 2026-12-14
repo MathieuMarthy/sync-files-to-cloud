@@ -15,7 +15,7 @@ class CloudProvider(Enum):
 class FolderParameter:
     name: str
     cloud_provider: CloudProvider
-    sync_interval: int  # in seconds
+    sync_interval: int  # in minutes
     compress: bool
     local_path: str | list[str]
     remote_path: str
