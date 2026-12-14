@@ -137,8 +137,7 @@ exclude_patterns:
 - **keep_versions** *(optional, ProtonDrive only)*: Number of old versions kept in the trash, `0` deletes them permanently. Default: all are kept
 - **two_way** *(optional)*: `true` to also apply the cloud's changes locally, so several machines can share the folder: new and modified files are downloaded, files deleted on one side are deleted on the other (to the cloud trash). When a file changed on both sides, the local one is kept and the cloud one is saved next to it as `name (conflict <date>).ext`. Needs a single `local_path` folder. With `compress: true`, the cloud zip is downloaded only when another machine changed it, merged file by file, and sent back: give the folder the same `name` on every machine, since it names the zip. Default: `false`, the cloud only receives the local changes
 
-⚠️ If you change the configuration while the application is running, you need to restart it to apply the changes.  
-*See the 'usage' section for commands to restart the application depending on your OS.*
+Changes to `config.yaml` are picked up while the application runs: new or changed folders are synced right away.
 
 ## Usage
 
@@ -154,6 +153,14 @@ The application will:
 2. Perform an initial sync for all configured folders
 3. Schedule periodic syncs based on the configured intervals
 4. Continue running until stopped (Ctrl+C)
+
+### Window
+
+`python gui.py` opens a window that lists the folders with their last sync, syncs a folder now, adds, edits or deletes folders and shows the logs. It talks to `main.py`, which must be running to sync: closing the window stops nothing.
+
+It needs GTK 4 and libadwaita with PyGObject. On Linux, install your distribution's packages (`python-gobject` and `libadwaita` on Arch) and create the virtual environment with `python -m venv --system-site-packages venv`.
+
+Saving from the window rewrites `config.yaml` without its comments.
 
 ### Running at Startup
 

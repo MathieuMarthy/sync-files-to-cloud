@@ -204,8 +204,8 @@ def test_sync_folder_handles_no_internet(make_folder, tmp_path):
         "src.services.SyncService.get_clouddao_from_cloud_enum",
         return_value=mock_dao,
     ):
-        # Should catch NoInternet and log error without raising unhandled exception
-        service.sync_folder()
+        with pytest.raises(NoInternet):
+            service.sync_folder()
         mock_dao.upload_files.assert_called_once()
 
 
@@ -229,7 +229,7 @@ def test_sync_folder_removes_zip(make_folder, tmp_path, upload_error):
     ):
         try:
             SyncService(folder).sync_folder()
-        except RuntimeError:
+        except (RuntimeError, NoInternet):
             pass
 
     # zip was built in temp_dir, then removed
@@ -304,7 +304,8 @@ def test_sync_failed_upload_keeps_files_pending(make_folder, tmp_path):
     a.write_text("a")
     folder = make_folder(local_path=str(src))
 
-    _sync(folder, upload_error=NoInternet("network down"))
+    with pytest.raises(NoInternet):
+        _sync(folder, upload_error=NoInternet("network down"))
     assert _sync(folder) == [a]
 
 
@@ -479,7 +480,8 @@ def test_two_way_failed_upload_is_retried(two_way):
     (local / "a.txt").write_text("a")
     (cloud.root / "b.txt").write_text("b")
     cloud.upload_error = NoInternet("offline")
-    run()
+    with pytest.raises(NoInternet):
+        run()
 
     assert _tree(local) == {"a.txt": "a", "b.txt": "b"}  # the download went through
     assert _tree(cloud.root) == {"b.txt": "b"}

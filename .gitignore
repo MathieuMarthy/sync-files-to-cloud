@@ -2,6 +2,9 @@
 !credentials/.gitkeep
 !credentials/*.example
 /manifests/
+/state.json
+/sync_now/
+/scheduler.lock
 
 *.bat
 *.sh

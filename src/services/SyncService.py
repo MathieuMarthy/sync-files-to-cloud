@@ -77,6 +77,7 @@ class SyncService:
             logger.info(f"Sync {len(files)} files for folder: '{self.folder.name}'")
         except NoInternet as e:
             logger.error(f"failed to upload files to the cloud, error: {str(e)}")
+            raise
         else:
             self._write_manifest(manifest)
         finally:
@@ -103,6 +104,7 @@ class SyncService:
             self._merge(dao, root, base, new_base)
         except NoInternet as e:
             logger.error(f"failed to sync with the cloud, error: {str(e)}")
+            raise
         finally:
             # only what was applied is recorded, the rest is retried next time
             self._write_manifest(new_base)
@@ -174,7 +176,7 @@ class SyncService:
             dao.upload_files(self.folder.remote_path, [Path(zip_path)])
         except NoInternet as e:
             logger.error(f"failed to upload files to the cloud, error: {str(e)}")
-            return
+            raise
         self._write_manifest(new_base, dao.file_hash(self.folder.remote_path, zip_name))
         logger.info(f"Sync zip for folder: '{self.folder.name}'")
 
