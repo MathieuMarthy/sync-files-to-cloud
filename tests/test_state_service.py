@@ -89,3 +89,11 @@ def test_apply_config_keeps_unchanged_jobs(monkeypatch):
     assert synced == []
     assert [f.name for f, _ in jobs] == ["a", "c"]
     assert len(schedule.get_jobs()) == 2
+
+
+def test_scheduler_running_probes_without_keeping_the_lock():
+    assert not StateService.scheduler_running()
+    lock = StateService.acquire_scheduler_lock()
+    assert lock is not None  # the probe released it
+    assert StateService.scheduler_running()
+    lock.close()

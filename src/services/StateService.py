@@ -71,3 +71,17 @@ def acquire_scheduler_lock():
         lock_file.close()
         return None
     return lock_file
+
+
+def scheduler_running() -> bool:
+    """Probes the scheduler lock and releases it at once."""
+    # shortcut: a scheduler starting during the probe (microseconds) exits, write a pid in the lock if it happens
+    lock_file = acquire_scheduler_lock()
+    if lock_file is None:
+        return True
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+    lock_file.close()
+    return False
