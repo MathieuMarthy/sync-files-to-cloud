@@ -1,8 +1,10 @@
 import json
 import logging
 import os.path
+import shutil
 import tempfile
 import zipfile
+from datetime import datetime
 from pathlib import Path
 
 import pathspec
@@ -32,6 +34,10 @@ class SyncService:
         dao = get_clouddao_from_cloud_enum(self.folder.cloud_provider)
         dao.init_connection(folder=self.folder)
 
+        if self.folder.two_way:
+            self._sync_two_way(dao)
+            return
+
         # Find files
         files = self._get_files()
         logger.debug(f"Found {len(files)} files to sync")
@@ -42,7 +48,7 @@ class SyncService:
 
         # Keep only what changed since the last successful upload
         old_manifest = self._read_manifest()
-        manifest = self._build_manifest(files, old_manifest)
+        manifest = self._build_manifest({str(file): file for file in files}, old_manifest)
         changed = [
             file
             for file in files
@@ -77,18 +83,156 @@ class SyncService:
             if zip_path is not None and os.path.exists(zip_path):
                 os.remove(zip_path)
 
+    def _sync_two_way(self, dao):
+        """Compares the local folder and the cloud with their common state at the last sync.
+
+        The manifest is that common state: {path relative to local_path: {size, mtime_ns, hash}},
+        hashed with the provider's algorithm so local and remote hashes compare directly.
+        """
+        root = Path(self.folder.local_path)
+        if root.is_file():
+            logger.error(f"'{self.folder.name}': two_way needs a folder, not a file")
+            return
+        algorithm = dao.hash_algorithm
+        remote_path = self.folder.remote_path
+
+        base = self._read_manifest()
+        local = self._build_manifest(
+            {file.relative_to(root).as_posix(): file for file in self._get_files()},
+            base,
+            algorithm,
+        )
+        spec = pathspec.PathSpec.from_lines(
+            "gitwildmatch", self.folder.exclude_patterns or []
+        )
+        remote = {
+            rel: hash_
+            for rel, hash_ in dao.list_files(remote_path).items()
+            if not spec.match_file(rel)
+        }
+
+        # an unmounted disk or a wrong remote_path must not empty the other side
+        if base and (not local or not remote):
+            side = "local folder" if not local else "cloud"
+            logger.error(
+                f"'{self.folder.name}': the {side} is empty, sync stopped so the other side is not deleted"
+            )
+            return
+
+        downloads, conflicts, uploads, local_deletes, remote_deletes = [], [], [], [], []
+        new_base = dict(base)
+        for rel in local.keys() | remote.keys() | base.keys():
+            l = local[rel][algorithm] if rel in local else None
+            r = remote.get(rel)
+            b = base[rel].get(algorithm) if rel in base else None
+            if l == r:
+                if l is None:
+                    new_base.pop(rel, None)  # deleted on both sides
+                else:
+                    new_base[rel] = local[rel]
+            elif l == b:
+                (local_deletes if r is None else downloads).append(rel)
+            elif r == b:
+                (remote_deletes if l is None else uploads).append(rel)
+            elif l is None:
+                downloads.append(rel)  # deleted here, modified there: keep the modified one
+            elif r is None:
+                uploads.append(rel)
+            else:
+                conflicts.append(rel)
+
+        logger.info(
+            f"'{self.folder.name}': {len(downloads)} to download, {len(uploads)} to upload, "
+            f"{len(local_deletes) + len(remote_deletes)} to delete, {len(conflicts)} conflict(s)"
+        )
+
+        try:
+            if downloads or conflicts:
+                self._download_two_way(
+                    dao, downloads, conflicts, root, local, new_base, algorithm
+                )
+                uploads += conflicts  # the local version wins the name
+
+            for rel in local_deletes:
+                if self._unchanged(root / rel, local[rel]):
+                    (root / rel).unlink()
+                    new_base.pop(rel, None)
+                    logger.debug(f"'{rel}' deleted in the cloud, deleted locally")
+
+            if uploads:
+                dao.upload_files(remote_path, [root / rel for rel in uploads], root)
+                for rel in uploads:
+                    new_base[rel] = local[rel]
+
+            if remote_deletes:
+                dao.delete_files(remote_path, remote_deletes)
+                for rel in remote_deletes:
+                    new_base.pop(rel, None)
+        except NoInternet as e:
+            logger.error(f"failed to sync with the cloud, error: {str(e)}")
+        finally:
+            # only what was applied is recorded, the rest is retried next time
+            self._write_manifest(new_base)
+
+    def _download_two_way(
+        self, dao, downloads, conflicts, root: Path, local: dict, new_base: dict, algorithm
+    ):
+        """Downloads to a staging folder, then moves each file in place.
+
+        A conflict keeps the local file and adds the cloud version as "name (conflict <date>).ext",
+        appended to `conflicts` so it is uploaded too.
+        """
+        staging = Path(tempfile.mkdtemp(dir=self.folder.temp_dir))
+        try:
+            dao.download_files(self.folder.remote_path, downloads + conflicts, staging)
+            stamp = f"{datetime.now():%Y-%m-%d %H-%M-%S}"
+
+            for rel in downloads:
+                target = root / rel
+                if not self._unchanged(target, local.get(rel)):
+                    logger.warning(f"'{rel}' changed during the sync, download skipped")
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(staging / rel, target)
+                new_base[rel] = self._build_manifest({rel: target}, {}, algorithm)[rel]
+
+            for rel in list(conflicts):
+                target = root / rel
+                copy = target.with_name(f"{target.stem} (conflict {stamp}){target.suffix}")
+                shutil.move(staging / rel, copy)
+                copy_rel = copy.relative_to(root).as_posix()
+                local[copy_rel] = self._build_manifest({copy_rel: copy}, {}, algorithm)[copy_rel]
+                conflicts.append(copy_rel)
+                logger.warning(f"Conflict on '{rel}', cloud version saved as '{copy.name}'")
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+    @staticmethod
+    def _unchanged(path: Path, entry: dict | None) -> bool:
+        """True if the file is still as scanned: same size and date, or still absent."""
+        if entry is None:
+            return not path.exists()
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            return False
+        return stat.st_size == entry["size"] and stat.st_mtime_ns == entry["mtime_ns"]
+
     def _manifest_path(self) -> str:
         return os.path.join(MANIFEST_DIR, f"{self.folder.name}.json")
 
     def _manifest_target(self) -> dict:
         """What the manifest was uploaded to: if it changes, the manifest says nothing."""
-        return {
+        target = {
             "cloud_provider": self.folder.cloud_provider.value,
             "remote_path": self.folder.remote_path,
             "compress": self.folder.compress,
             "repository_url": self.folder.repository_url,
             "branch": self.folder.branch,
         }
+        if self.folder.two_way:  # added only when set, one-way manifests stay valid
+            target["two_way"] = True
+        return target
 
     def _read_manifest(self) -> dict:
         """Returns {path: {size, mtime_ns, md5}} of the last successful upload, {} if none."""
@@ -112,23 +256,27 @@ class SyncService:
         # atomic: a crash never leaves a half-written manifest
         os.replace(tmp_path, self._manifest_path())
 
-    def _build_manifest(self, files: list[Path], old_manifest: dict) -> dict:
+    def _build_manifest(
+        self, files: dict[str, Path], old_manifest: dict, algorithm: str = "md5"
+    ) -> dict:
+        """{key: {size, mtime_ns, <algorithm>: hash}} for each file of `files` ({key: path})."""
         manifest = {}
-        for file in files:
+        for key, file in files.items():
             stat = file.stat()
-            entry = old_manifest.get(str(file))
-            # same size and date: reuse the md5 instead of reading the file again
+            entry = old_manifest.get(key)
+            # same size and date: reuse the hash instead of reading the file again
             if not (
                 entry
+                and algorithm in entry
                 and entry.get("size") == stat.st_size
                 and entry.get("mtime_ns") == stat.st_mtime_ns
             ):
                 entry = {
                     "size": stat.st_size,
                     "mtime_ns": stat.st_mtime_ns,
-                    "md5": utils.calculate_md5(file),
+                    algorithm: utils.calculate_hash(file, algorithm),
                 }
-            manifest[str(file)] = entry
+            manifest[key] = entry
         return manifest
 
     def _get_files(self) -> list[Path]:

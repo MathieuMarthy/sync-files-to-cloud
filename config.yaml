@@ -9,6 +9,7 @@ sync:
     compress: true
     # temp_dir: "/home/username/.cache/sync-files-to-cloud" # optional, where the zip is built (default: system temp dir)
     # keep_versions: 3 # optional, ProtonDrive only: old versions kept in the trash, 0 = delete them (default: keep all)
+    # two_way: true # optional, also apply the cloud's changes locally (needs compress: false and one local_path)
     local_path: /home/username/Documents/Images"
     remote_path: "/images"
     exclude_patterns:

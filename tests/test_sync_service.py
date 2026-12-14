@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from src import utils
 from src.exceptions.DaoException import NoInternet
 from src.models.sync_parameters import CloudProvider, FolderParameter
 from src.services.SyncService import SyncService
@@ -29,6 +30,7 @@ def make_folder():
         remote_path="/backups",
         exclude_patterns=None,
         temp_dir=None,
+        two_way=False,
     ):
         return FolderParameter(
             name=name,
@@ -39,6 +41,7 @@ def make_folder():
             remote_path=remote_path,
             exclude_patterns=exclude_patterns or [],
             temp_dir=temp_dir,
+            two_way=two_way,
         )
 
     return _create
@@ -339,3 +342,161 @@ def test_sync_compressed_skips_unchanged_and_rezips_on_delete(make_folder, tmp_p
 
     (src / "b.txt").unlink()
     assert _sync(folder) is not None
+
+
+class FolderCloud:
+    """Fake provider: the cloud is a local folder."""
+
+    hash_algorithm = "md5"
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.root.mkdir(exist_ok=True)
+        self.upload_error = None
+
+    def init_connection(self, **kwargs):
+        pass
+
+    def list_files(self, remote_folder):
+        return {
+            f.relative_to(self.root).as_posix(): utils.calculate_md5(f)
+            for f in self.root.rglob("*")
+            if f.is_file()
+        }
+
+    def download_files(self, remote_folder, files, local_base_path):
+        for rel in files:
+            (local_base_path / rel).parent.mkdir(parents=True, exist_ok=True)
+            (local_base_path / rel).write_bytes((self.root / rel).read_bytes())
+
+    def upload_files(self, remote_folder, files, local_base_path=None):
+        if self.upload_error:
+            raise self.upload_error
+        for file in files:
+            target = self.root / file.relative_to(local_base_path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(file.read_bytes())
+
+    def delete_files(self, remote_folder, files):
+        for rel in files:
+            (self.root / rel).unlink()
+
+
+@pytest.fixture
+def two_way(make_folder, tmp_path):
+    """Returns (local folder, fake cloud, run one sync)."""
+    local = tmp_path / "local"
+    local.mkdir()
+    cloud = FolderCloud(tmp_path / "cloud")
+    folder = make_folder(local_path=str(local), two_way=True, temp_dir=str(tmp_path))
+
+    def run():
+        with patch(
+            "src.services.SyncService.get_clouddao_from_cloud_enum", return_value=cloud
+        ):
+            SyncService(folder).sync_folder()
+
+    return local, cloud, run
+
+
+def _tree(root: Path) -> dict:
+    return {
+        f.relative_to(root).as_posix(): f.read_text() for f in root.rglob("*") if f.is_file()
+    }
+
+
+def test_two_way_first_sync_merges_both_sides(two_way):
+    local, cloud, run = two_way
+    (local / "a.txt").write_text("a")
+    (cloud.root / "sub").mkdir()
+    (cloud.root / "sub" / "b.txt").write_text("b")
+    (local / "same.txt").write_text("same")
+    (cloud.root / "same.txt").write_text("same")
+    (local / "d.txt").write_text("local d")
+    (cloud.root / "d.txt").write_text("cloud d")
+
+    run()
+
+    tree = _tree(local)
+    assert tree == _tree(cloud.root)
+    copy = next(name for name in tree if name.startswith("d (conflict "))
+    assert tree["d.txt"] == "local d" and tree[copy] == "cloud d"
+    assert tree["a.txt"] == "a" and tree["sub/b.txt"] == "b"
+    assert len(tree) == 5
+
+
+def test_two_way_propagates_changes_and_deletions(two_way):
+    local, cloud, run = two_way
+    for name in ["a", "b", "c", "d"]:
+        (local / f"{name}.txt").write_text(name)
+    run()
+
+    (local / "a.txt").write_text("a2")  # local change
+    (cloud.root / "b.txt").write_text("b2")  # cloud change
+    (local / "c.txt").unlink()  # local deletion
+    (cloud.root / "d.txt").unlink()  # cloud deletion
+    run()
+
+    assert _tree(local) == {"a.txt": "a2", "b.txt": "b2"}
+    assert _tree(cloud.root) == _tree(local)
+
+    run()  # stable: nothing left to do
+    assert _tree(local) == {"a.txt": "a2", "b.txt": "b2"}
+
+
+def test_two_way_deleted_here_modified_there_keeps_modified(two_way):
+    local, cloud, run = two_way
+    (local / "a.txt").write_text("a")
+    (local / "b.txt").write_text("b")
+    run()
+
+    (local / "a.txt").unlink()
+    (cloud.root / "a.txt").write_text("a2")
+    (cloud.root / "b.txt").unlink()
+    (local / "b.txt").write_text("b2")
+    run()
+
+    assert _tree(local) == _tree(cloud.root) == {"a.txt": "a2", "b.txt": "b2"}
+
+
+def test_two_way_empty_cloud_does_not_delete_local(two_way):
+    local, cloud, run = two_way
+    (local / "a.txt").write_text("a")
+    run()
+
+    (cloud.root / "a.txt").unlink()  # e.g. wrong remote_path
+    run()
+
+    assert _tree(local) == {"a.txt": "a"}
+
+
+def test_two_way_failed_upload_is_retried(two_way):
+    local, cloud, run = two_way
+    (local / "a.txt").write_text("a")
+    (cloud.root / "b.txt").write_text("b")
+    cloud.upload_error = NoInternet("offline")
+    run()
+
+    assert _tree(local) == {"a.txt": "a", "b.txt": "b"}  # the download went through
+    assert _tree(cloud.root) == {"b.txt": "b"}
+
+    cloud.upload_error = None
+    run()
+    assert _tree(cloud.root) == {"a.txt": "a", "b.txt": "b"}
+
+
+def test_two_way_skips_download_if_local_changed_meanwhile(two_way):
+    local, cloud, run = two_way
+    (local / "a.txt").write_text("a")
+    run()
+
+    (cloud.root / "a.txt").write_text("cloud")
+    real_download = cloud.download_files
+
+    def download_while_user_edits(*args):
+        real_download(*args)
+        (local / "a.txt").write_text("edited meanwhile")
+
+    cloud.download_files = download_while_user_edits
+    run()
+    assert (local / "a.txt").read_text() == "edited meanwhile"

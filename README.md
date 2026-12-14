@@ -135,6 +135,7 @@ exclude_patterns:
 - **remote_path**: Destination path in the cloud storage
 - **exclude_patterns**: List of patterns to exclude files (supports wildcards like `*.tmp`, `folder/*`)
 - **keep_versions** *(optional, ProtonDrive only)*: Number of old versions kept in the trash, `0` deletes them permanently. Default: all are kept
+- **two_way** *(optional)*: `true` to also apply the cloud's changes locally, so several machines can share the folder: new and modified files are downloaded, files deleted on one side are deleted on the other (to the cloud trash). When a file changed on both sides, the local one is kept and the cloud one is saved next to it as `name (conflict <date>).ext`. Needs `compress: false` and a single `local_path` folder. Default: `false`, the cloud only receives the local changes
 
 ⚠️ If you change the configuration while the application is running, you need to restart it to apply the changes.  
 *See the 'usage' section for commands to restart the application depending on your OS.*

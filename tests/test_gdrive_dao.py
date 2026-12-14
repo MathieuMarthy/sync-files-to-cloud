@@ -237,3 +237,43 @@ def test_download_files_missing_raises(gdrive_dao, tmp_path):
     with patch.object(gdrive_dao, "_find_path_id", return_value=None):
         with pytest.raises(DaoException):
             gdrive_dao.download_files("/backup", ["a.txt"], tmp_path)
+
+
+def test_list_files_walks_subfolders_and_pages(gdrive_dao):
+    pages = {
+        ("folder_id", None): {
+            "files": [
+                {"id": "sub_id", "name": "sub", "mimeType": "application/vnd.google-apps.folder"},
+                {"id": "doc_id", "name": "notes", "mimeType": "application/vnd.google-apps.document"},
+            ],
+            "nextPageToken": "p2",
+        },
+        ("folder_id", "p2"): {
+            "files": [{"id": "a_id", "name": "a.txt", "mimeType": "text/plain", "md5Checksum": "md5a"}]
+        },
+        ("sub_id", None): {
+            "files": [{"id": "b_id", "name": "b.txt", "mimeType": "text/plain", "md5Checksum": "md5b"}]
+        },
+    }
+
+    def fake_list(q, pageToken=None, **kwargs):
+        request = MagicMock()
+        request.execute.return_value = pages[(q.split("'")[1], pageToken)]
+        return request
+
+    gdrive_dao.gdrive_service.files().list.side_effect = fake_list
+    with patch.object(gdrive_dao, "_find_path_id", return_value="folder_id"):
+        assert gdrive_dao.list_files("/backup") == {"a.txt": "md5a", "sub/b.txt": "md5b"}
+
+
+def test_list_files_missing_folder(gdrive_dao):
+    with patch.object(gdrive_dao, "_find_path_id", return_value=None):
+        assert gdrive_dao.list_files("/backup") == {}
+
+
+def test_delete_files_trashes(gdrive_dao):
+    with patch.object(gdrive_dao, "_find_path_id", side_effect=["file_id", None]):
+        gdrive_dao.delete_files("/backup", ["a.txt", "gone.txt"])
+    gdrive_dao.gdrive_service.files().update.assert_called_once_with(
+        fileId="file_id", body={"trashed": True}
+    )

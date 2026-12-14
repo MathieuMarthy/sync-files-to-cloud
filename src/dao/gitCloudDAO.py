@@ -249,9 +249,15 @@ class GitCloudDAO(CloudDAO):
             shutil.copy2(file, target_file_path)
             files_modified += 1
 
+        self._commit_and_push(
+            rel_target_dir or ".",
+            f"Sync: update {files_modified} file(s) in {remote_folder or '/'}",
+        )
+
+    def _commit_and_push(self, add_path: str, commit_msg: str):
+        """Stages `add_path` (deletions included), commits and pushes if anything changed."""
         try:
             with self.repo.git.custom_environment(**self.git_env):
-                add_path = rel_target_dir if rel_target_dir else "."
                 self.repo.git.add(add_path)
 
                 status = self.repo.git.status("--porcelain")
@@ -262,9 +268,6 @@ class GitCloudDAO(CloudDAO):
                     return
 
                 author = f"{self.author_name} <{self.author_email}>"
-                commit_msg = (
-                    f"Sync: update {files_modified} file(s) in {remote_folder or '/'}"
-                )
                 self.repo.git.commit("-m", commit_msg, f"--author={author}")
                 logger.debug(f"Git: committed changes with message: '{commit_msg}'")
 
@@ -295,16 +298,35 @@ class GitCloudDAO(CloudDAO):
                 raise NoInternet(f"Failed to push to remote server: {err_str}")
             raise DaoConnectionException(f"Git push failed: {err_str}")
 
-    def download_files(
-        self, remote_folder: str, files: list[str], local_base_path: Path
-    ):
+    def _remote_folder_path(self, remote_folder: str) -> Path:
+        """Folder of the cached clone, already reset to the remote branch by init_connection."""
         if not self.repo or not self.local_repo_path:
             raise DaoConnectionException(
                 "Git: connection not initialized. Call init_connection() first."
             )
+        return self.local_repo_path / remote_folder.strip("/")
 
-        # init_connection already reset the cached clone to the remote branch
-        source_folder = self.local_repo_path / remote_folder.strip("/")
+    def list_files(self, remote_folder: str) -> dict[str, str]:
+        folder = self._remote_folder_path(remote_folder)
+        return {
+            file.relative_to(folder).as_posix(): utils.calculate_md5(file)
+            for file in folder.rglob("*")
+            if file.is_file() and ".git" not in file.relative_to(self.local_repo_path).parts
+        }
+
+    def delete_files(self, remote_folder: str, files: list[str]):
+        folder = self._remote_folder_path(remote_folder)
+        for rel_path in files:
+            (folder / rel_path).unlink(missing_ok=True)
+        self._commit_and_push(
+            remote_folder.strip("/") or ".",
+            f"Sync: delete {len(files)} file(s) in {remote_folder or '/'}",
+        )
+
+    def download_files(
+        self, remote_folder: str, files: list[str], local_base_path: Path
+    ):
+        source_folder = self._remote_folder_path(remote_folder)
         for rel_path in files:
             source = source_folder / rel_path
             if not source.is_file():

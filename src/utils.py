@@ -12,8 +12,10 @@ def path(relative_path: str) -> str:
 
 def calculate_md5(file_path: Path) -> str:
     """Calculate MD5 hash of a file."""
-    hash_md5 = hashlib.md5()
+    return calculate_hash(file_path, "md5")
+
+
+def calculate_hash(file_path: Path, algorithm: str) -> str:
+    """Hex digest of a file with a hashlib algorithm ("md5", "sha1")."""
     with open(file_path, "rb") as f:
-        for chunk in iter(lambda: f.read(4096), b""):
-            hash_md5.update(chunk)
-    return hash_md5.hexdigest()
+        return hashlib.file_digest(f, algorithm).hexdigest()

@@ -28,6 +28,7 @@ SCOPES = ["https://www.googleapis.com/auth/drive.file"]
 # Define paths for token and credentials
 TOKEN_PATH = "credentials/token.json"
 CREDENTIALS_PATH = "credentials/gdrive_credentials.json"
+FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 
 
 class GDriveCloudDAO(CloudDAO):
@@ -228,6 +229,59 @@ class GDriveCloudDAO(CloudDAO):
                     while not done:
                         _, done = downloader.next_chunk()
                 logger.debug(f"GDrive: downloaded '{rel_path}' -> '{target}'")
+        except ServerNotFoundError:
+            raise NoInternet(
+                "Don't have access to internet or the cloud provider api is down"
+            )
+
+    def list_files(self, remote_folder: str) -> dict[str, str]:
+        try:
+            folder_id = self._find_path_id(remote_folder)
+            if folder_id is None:
+                return {}
+
+            files = {}
+            pending = [(folder_id, "")]
+            while pending:
+                parent_id, prefix = pending.pop()
+                page_token = None
+                while True:
+                    results = (
+                        self.gdrive_service.files()
+                        .list(
+                            q=f"'{parent_id}' in parents and trashed = false",
+                            spaces="drive",
+                            fields="nextPageToken, files(id, name, mimeType, md5Checksum)",
+                            pageToken=page_token,
+                        )
+                        .execute()
+                    )
+                    for item in results.get("files", []):
+                        path = prefix + item["name"]
+                        if item["mimeType"] == FOLDER_MIME_TYPE:
+                            pending.append((item["id"], path + "/"))
+                        elif "md5Checksum" in item:
+                            # files without md5 are Google Docs, they cannot be downloaded
+                            files[path] = item["md5Checksum"]
+                    page_token = results.get("nextPageToken")
+                    if not page_token:
+                        break
+            return files
+        except ServerNotFoundError:
+            raise NoInternet(
+                "Don't have access to internet or the cloud provider api is down"
+            )
+
+    def delete_files(self, remote_folder: str, files: list[str]):
+        try:
+            for rel_path in files:
+                file_id = self._find_path_id(f"{remote_folder.strip('/')}/{rel_path}")
+                if file_id is None:
+                    continue  # already gone
+                self.gdrive_service.files().update(
+                    fileId=file_id, body={"trashed": True}
+                ).execute()
+                logger.debug(f"GDrive: '{rel_path}' moved to the trash")
         except ServerNotFoundError:
             raise NoInternet(
                 "Don't have access to internet or the cloud provider api is down"

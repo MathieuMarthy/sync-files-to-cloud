@@ -27,6 +27,8 @@ DEFAULT_RCLONE_REMOTE = "protondrive"
 
 
 class ProtonDriveCloudDAO(CloudDAO):
+    hash_algorithm = "sha1"
+
     def __init__(self):
         super().__init__()
         self.backend = "official_cli"
@@ -575,6 +577,79 @@ class ProtonDriveCloudDAO(CloudDAO):
                 raise DaoConnectionException(
                     f"ProtonDrive (rclone): Upload error for '{file_path.name}': {err_output}"
                 )
+
+    def list_files(self, remote_folder: str) -> dict[str, str]:
+        root = self._normalize_remote_path(remote_folder).rstrip("/")
+
+        if self.backend == "rclone":
+            res = subprocess.run(
+                [
+                    self.rclone_path,
+                    "lsjson",
+                    "-R",
+                    "--files-only",
+                    "--hash",
+                    "--hash-type",
+                    "sha1",
+                    f"{self.rclone_remote}:{root.lstrip('/')}",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if res.returncode != 0:
+                if "directory not found" in res.stderr.lower():
+                    return {}
+                raise DaoException(
+                    f"ProtonDrive (rclone): Failed to list '{root}': {res.stderr.strip()}"
+                )
+            return {
+                item["Path"]: (item.get("Hashes") or {}).get("sha1", "")
+                for item in json.loads(res.stdout)
+            }
+
+        files = {}
+        pending = [""]
+        while pending:
+            prefix = pending.pop()
+            res = subprocess.run(
+                [self.cli_path, "filesystem", "list", "--json", f"{root}/{prefix}".rstrip("/")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if res.returncode != 0:
+                if not prefix and "not found" in (res.stderr + res.stdout).lower():
+                    return {}
+                raise DaoException(
+                    f"ProtonDrive: Failed to list '{root}/{prefix}': {(res.stderr or res.stdout).strip()}"
+                )
+            for node in json.loads(res.stdout):
+                path = prefix + node["name"]["value"]
+                if node["type"] == "folder":
+                    pending.append(path + "/")
+                elif node["type"] == "file":
+                    revision = node.get("activeRevision") or {}
+                    files[path] = revision.get("claimedDigests", {}).get("sha1") or ""
+        return files
+
+    def delete_files(self, remote_folder: str, files: list[str]):
+        root = self._normalize_remote_path(remote_folder).rstrip("/")
+        for rel_path in files:
+            if self.backend == "rclone":
+                cmd = [
+                    self.rclone_path,
+                    "deletefile",
+                    f"{self.rclone_remote}:{root.lstrip('/')}/{rel_path}",
+                ]
+            else:
+                cmd = [self.cli_path, "filesystem", "trash", f"{root}/{rel_path}"]
+            res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            if res.returncode != 0:
+                raise DaoException(
+                    f"ProtonDrive: Failed to delete '{root}/{rel_path}': {(res.stderr or res.stdout).strip()}"
+                )
+            logger.debug(f"ProtonDrive: '{root}/{rel_path}' deleted.")
 
     def download_files(
         self, remote_folder: str, files: list[str], local_base_path: Path
