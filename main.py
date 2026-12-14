@@ -134,8 +134,9 @@ def main():
 
     lock = StateService.acquire_scheduler_lock()
     if lock is None:
-        logger.error("Another scheduler is already running on this config.yaml, exiting.")
-        raise SystemExit("Another scheduler is already running on this config.yaml.")
+        # a second launch only opens the window (done before main()): not an error
+        logger.info("A scheduler is already running on this config.yaml, exiting.")
+        return
 
     # Create and start the event loop in a separate thread
     event_loop = asyncio.new_event_loop()
@@ -216,4 +217,6 @@ if __name__ == "__main__":
 
         gui.main()
     else:
+        if "--minimized" not in sys.argv:  # --minimized: autostart, scheduler only
+            open_window()
         main()

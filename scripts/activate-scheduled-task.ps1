@@ -2,7 +2,7 @@
 $TaskName = "Sync-files-task"
 $projectPath = "path to the project" # CHANGE ME
 $PythonPath = "`"$projectPath\venv\Scripts\pythonw.exe`""
-$ScriptPath = "`"$projectPath\main.py`""
+$ScriptPath = "`"$projectPath\main.py`" --minimized"
 
 # Remove existing task if it exists
 if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {

@@ -40,7 +40,16 @@
 
 Download `Sync_files_to_cloud-x86_64.AppImage` from the releases (added by the `AppImage` workflow to each published release, or built by hand from the Actions tab), make it executable and run it. GTK and Python are inside; it needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40 and later). `git`, `rclone` or `proton-drive` still come from the system.
 
-The AppImage is read-only, so `config.yaml`, `credentials/`, the logs and the state live in `~/.config/sync-files-to-cloud/` (or in `$SYNC_FILES_TO_CLOUD_DIR`). The first launch creates an empty `config.yaml` there: add folders from the window, or by hand. `--gui` opens the window only.
+The AppImage is read-only, so `config.yaml`, `credentials/`, the logs and the state live in `~/.config/sync-files-to-cloud/` (or in `$SYNC_FILES_TO_CLOUD_DIR`). The first launch creates an empty `config.yaml` there: add folders from the window, or by hand. Launching it starts the scheduler and opens the window; `--minimized` starts the scheduler only, `--gui` opens the window only. A launch while a scheduler is already running just opens the window.
+
+To start it at login, create `~/.config/autostart/sync-files-to-cloud.desktop`:
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=Sync files to cloud
+Exec=/path/to/Sync_files_to_cloud-x86_64.AppImage --minimized
+```
 
 To build it locally: `docker run --rm -v "$PWD":/src -w /src ubuntu:24.04 packaging/linux/build-appimage.sh`
 
@@ -245,7 +254,7 @@ After = network.target
 
 [Service]
 ; replace the paths below with the project path
-ExecStart = /path/to/sync-files-to-cloud/venv/bin/python /path/to/sync-files-to-cloud/main.py
+ExecStart = /path/to/sync-files-to-cloud/venv/bin/python /path/to/sync-files-to-cloud/main.py --minimized
 WorkingDirectory = /path/to/sync-files-to-cloud
 Restart = on-failure
 
