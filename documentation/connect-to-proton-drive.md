@@ -125,6 +125,18 @@ sync:
       - "*.log"
 ```
 
+##### Old versions in the trash (`keep_versions`)
+
+By default, every upload moves the previous version of a file to the Proton Drive trash, so a zip synced every hour quickly fills it.
+Set `keep_versions` on a folder to keep only the newest old versions:
+
+```yaml
+    keep_versions: 3  # 0 = permanently delete the old version
+```
+
+The old version is renamed `name (YYYY-MM-DD HH-MM-SS).ext` before going to the trash, the ones beyond the limit are deleted permanently. Unchanged files are not uploaded again.
+Only available with the official CLI backend. Versions trashed before enabling the option keep their original name and are not cleaned up: empty the trash once by hand.
+
 ---
 
 #### 4. Run the Application

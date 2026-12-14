@@ -23,6 +23,7 @@ class FolderParameter:
     repository_url: str | None = None
     branch: str | None = "main"
     temp_dir: str | None = None  # where zips are built, default: system temp dir
+    keep_versions: int | None = None  # old versions kept in the trash (ProtonDrive), None = all
 
     def __post_init__(self):
         """Validate fields"""
@@ -63,6 +64,16 @@ class FolderParameter:
                     raise ConfigInvalidValueException(
                         f"Invalid compress value '{self.compress}'. Must be a boolean."
                     )
+
+        # field: keep_versions
+        if self.keep_versions is not None and (
+            isinstance(self.keep_versions, bool)
+            or not isinstance(self.keep_versions, int)
+            or self.keep_versions < 0
+        ):
+            raise ConfigInvalidValueException(
+                "keep_versions must be a positive integer or 0"
+            )
 
         # field: local_path
         if not isinstance(self.local_path, (str, list)):

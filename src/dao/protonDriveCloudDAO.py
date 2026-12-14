@@ -1,8 +1,11 @@
+import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
+from datetime import datetime
 from pathlib import Path
 
 from src import utils
@@ -30,6 +33,7 @@ class ProtonDriveCloudDAO(CloudDAO):
         self.rclone_path = DEFAULT_RCLONE_PATH
         self.rclone_remote = DEFAULT_RCLONE_REMOTE
         self.conflict_strategy = DEFAULT_CONFLICT_STRATEGY
+        self.keep_versions = None
         self._folder_cache = set(["/my-files", "/devices", "/shared-with-me"])
         self._load_config()
 
@@ -68,8 +72,13 @@ class ProtonDriveCloudDAO(CloudDAO):
             folder: Optional folder configuration.
         """
         self._load_config()
+        self.keep_versions = folder.keep_versions if folder else None
 
         if self.backend == "rclone":
+            if self.keep_versions is not None:
+                logger.warning(
+                    "ProtonDrive (rclone): keep_versions is only supported by the official CLI, ignored."
+                )
             self._init_rclone_connection(can_open_connection_page)
         else:
             self._init_cli_connection(can_open_connection_page)
@@ -353,6 +362,104 @@ class ProtonDriveCloudDAO(CloudDAO):
     def _upload_single_file_cli(self, file_path: Path, target_folder: str):
         self._ensure_folder_exists(target_folder)
 
+        if self.keep_versions is None:
+            self._cli_upload(file_path, target_folder)
+        else:
+            self._upload_keeping_versions(file_path, target_folder)
+
+    def _upload_keeping_versions(self, file_path: Path, target_folder: str):
+        """Uploads the file, then keeps only the `keep_versions` newest old versions in the trash.
+
+        The CLI cannot delete one of several trashed items sharing a name, so the old
+        version gets a unique timestamped name before it goes to the trash.
+        """
+        remote_path = f"{target_folder}/{file_path.name}"
+        remote = self._cli_info(remote_path)
+        if remote is None:
+            self._cli_upload(file_path, target_folder)
+            return
+
+        with open(file_path, "rb") as f:
+            local_sha1 = hashlib.file_digest(f, "sha1").hexdigest()
+        revision = remote.get("activeRevision") or {}
+        if revision.get("claimedDigests", {}).get("sha1") == local_sha1:
+            logger.debug(f"ProtonDrive: '{file_path.name}' unchanged, upload skipped.")
+            return
+
+        old_name = f"{file_path.stem} ({datetime.now():%Y-%m-%d %H-%M-%S}){file_path.suffix}"
+        self._cli_run(["rename", remote_path, old_name])
+        try:
+            self._cli_upload(file_path, target_folder)
+        except Exception:
+            # put the old version back, the remote keeps a usable copy
+            try:
+                self._cli_run(["rename", f"{target_folder}/{old_name}", file_path.name])
+            except DaoConnectionException as e:
+                logger.warning(f"ProtonDrive: could not restore '{old_name}': {e}")
+            raise
+
+        self._cli_run(["trash", f"{target_folder}/{old_name}"])
+        self._purge_old_versions(file_path, remote["parentUid"])
+
+    def _purge_old_versions(self, file_path: Path, parent_uid: str):
+        """Permanently deletes the trashed versions of the file beyond `keep_versions`."""
+        res = subprocess.run(
+            [self.cli_path, "filesystem", "list", "--json", "/trash"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            logger.warning(f"ProtonDrive: could not list the trash: {res.stderr.strip()}")
+            return
+
+        # only versions renamed by _upload_keeping_versions, from the same folder
+        pattern = re.compile(
+            re.escape(file_path.stem)
+            + r" \(\d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}\)"
+            + re.escape(file_path.suffix)
+        )
+        versions = [
+            node
+            for node in json.loads(res.stdout)
+            if node.get("parentUid") == parent_uid
+            and pattern.fullmatch(node.get("name", {}).get("value", ""))
+        ]
+        versions.sort(key=lambda node: node["trashTime"], reverse=True)
+
+        for node in versions[self.keep_versions :]:
+            name = node["name"]["value"]
+            try:
+                self._cli_run(["delete", f"/trash/{name}"])
+                logger.debug(f"ProtonDrive: old version '{name}' deleted.")
+            except DaoConnectionException as e:
+                logger.warning(f"ProtonDrive: could not delete old version '{name}': {e}")
+
+    def _cli_info(self, path: str) -> dict | None:
+        """Returns the remote node metadata, or None if it does not exist."""
+        res = subprocess.run(
+            [self.cli_path, "filesystem", "info", "--json", path],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            return None
+        return json.loads(res.stdout)
+
+    def _cli_run(self, args: list[str]):
+        res = subprocess.run(
+            [self.cli_path, "filesystem", *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            raise DaoConnectionException(
+                f"ProtonDrive: '{' '.join(args)}' failed: {(res.stderr or res.stdout).strip()}"
+            )
+
+    def _cli_upload(self, file_path: Path, target_folder: str):
         cmd = [
             self.cli_path,
             "filesystem",

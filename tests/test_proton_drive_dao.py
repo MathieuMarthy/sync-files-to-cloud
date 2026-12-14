@@ -1,4 +1,6 @@
+import hashlib
 import json
+import re
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -259,3 +261,91 @@ def test_download_files_not_implemented(proton_dao):
     with pytest.raises(NotImplementedError):
         proton_dao.download_files()
 
+
+
+def _fake_cli(remote=None, trash=(), fail_upload=False):
+    """Fake proton-drive CLI for keep_versions tests, records every command."""
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd[2:])
+        action = cmd[2]
+        if action == "info":
+            if remote is None:
+                return MagicMock(returncode=1, stdout="", stderr="Node not found")
+            return MagicMock(returncode=0, stdout=json.dumps(remote), stderr="")
+        if action == "list":
+            return MagicMock(returncode=0, stdout=json.dumps(list(trash)), stderr="")
+        if action == "upload" and fail_upload:
+            return MagicMock(returncode=1, stdout="", stderr="network is unreachable")
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    return run, calls
+
+
+def _trashed(name, trash_time, parent="folder-uid"):
+    return {"name": {"ok": True, "value": name}, "parentUid": parent, "trashTime": trash_time}
+
+
+@pytest.fixture
+def versioned_dao(proton_dao, tmp_path):
+    proton_dao.keep_versions = 1
+    proton_dao._folder_cache.add("/my-files/backup")
+    file = tmp_path / "data.zip"
+    file.write_text("new content")
+    return proton_dao, file
+
+
+def test_keep_versions_first_upload(versioned_dao):
+    dao, file = versioned_dao
+    run, calls = _fake_cli(remote=None)
+    with patch("subprocess.run", side_effect=run):
+        dao.upload_files("/backup", [file])
+    assert [c[0] for c in calls] == ["info", "upload"]
+
+
+def test_keep_versions_unchanged_file_skipped(versioned_dao):
+    dao, file = versioned_dao
+    sha1 = hashlib.sha1(b"new content").hexdigest()
+    remote = {"parentUid": "folder-uid", "activeRevision": {"claimedDigests": {"sha1": sha1}}}
+    run, calls = _fake_cli(remote=remote)
+    with patch("subprocess.run", side_effect=run):
+        dao.upload_files("/backup", [file])
+    assert [c[0] for c in calls] == ["info"]
+
+
+def test_keep_versions_purges_oldest(versioned_dao):
+    dao, file = versioned_dao
+    remote = {"parentUid": "folder-uid", "activeRevision": {"claimedDigests": {"sha1": "old"}}}
+    trash = [
+        _trashed("data (2026-12-10 10-00-00).zip", "2026-12-10T10:00:00.000Z"),
+        _trashed("data (2026-12-12 10-00-00).zip", "2026-12-12T10:00:00.000Z"),
+        _trashed("data (2026-12-11 10-00-00).zip", "2026-12-11T10:00:00.000Z"),
+        _trashed("data (2026-12-01 10-00-00).zip", "2026-12-01T10:00:00.000Z", parent="other"),
+        _trashed("data.zip", "2026-12-01T10:00:00.000Z"),
+        _trashed("data (copy).zip", "2026-12-01T10:00:00.000Z"),
+    ]
+    run, calls = _fake_cli(remote=remote, trash=trash)
+    with patch("subprocess.run", side_effect=run):
+        dao.upload_files("/backup", [file])
+
+    assert [c[0] for c in calls] == ["info", "rename", "upload", "trash", "list", "delete", "delete"]
+    old_name = calls[1][2]
+    assert re.fullmatch(r"data \(\d{4}-\d\d-\d\d \d\d-\d\d-\d\d\)\.zip", old_name)
+    assert calls[3] == ["trash", f"/my-files/backup/{old_name}"]
+    assert calls[5:] == [
+        ["delete", "/trash/data (2026-12-11 10-00-00).zip"],
+        ["delete", "/trash/data (2026-12-10 10-00-00).zip"],
+    ]
+
+
+def test_keep_versions_upload_failure_restores_old_version(versioned_dao):
+    dao, file = versioned_dao
+    remote = {"parentUid": "folder-uid", "activeRevision": {"claimedDigests": {"sha1": "old"}}}
+    run, calls = _fake_cli(remote=remote, fail_upload=True)
+    with patch("subprocess.run", side_effect=run):
+        with pytest.raises(NoInternet):
+            dao.upload_files("/backup", [file])
+
+    old_name = calls[1][2]
+    assert calls[-1] == ["rename", f"/my-files/backup/{old_name}", "data.zip"]

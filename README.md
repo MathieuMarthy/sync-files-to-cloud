@@ -134,6 +134,7 @@ exclude_patterns:
 - **local_path**: Absolute path to the local folder to sync
 - **remote_path**: Destination path in the cloud storage
 - **exclude_patterns**: List of patterns to exclude files (supports wildcards like `*.tmp`, `folder/*`)
+- **keep_versions** *(optional, ProtonDrive only)*: Number of old versions kept in the trash, `0` deletes them permanently. Default: all are kept
 
 ⚠️ If you change the configuration while the application is running, you need to restart it to apply the changes.  
 *See the 'usage' section for commands to restart the application depending on your OS.*

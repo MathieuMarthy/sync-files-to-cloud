@@ -84,3 +84,18 @@ sync:
         assert param.compress is True
         assert param.remote_path == "/vault"
 
+
+
+@pytest.mark.parametrize("value", [-1, "3", True])
+def test_folder_parameter_invalid_keep_versions(value):
+    with pytest.raises(ConfigInvalidValueException):
+        FolderParameter(
+            name="invalid",
+            cloud_provider="ProtonDrive",
+            sync_interval=60,
+            compress=True,
+            local_path="/tmp/test",
+            remote_path="/backups",
+            exclude_patterns=[],
+            keep_versions=value,
+        )
