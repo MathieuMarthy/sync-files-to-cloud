@@ -1,15 +1,15 @@
 name: AppImage
 
 on:
-  push:
-    tags: ["v*"]
+  release:
+    types: [published] # a release made by hand: the AppImage is added to it
   workflow_dispatch:
 
 jobs:
   appimage:
     runs-on: ubuntu-24.04
     permissions:
-      contents: write # the release on a tag
+      contents: write # upload to the release
     steps:
       - uses: actions/checkout@v5
       - run: packaging/linux/build-appimage.sh
@@ -17,7 +17,7 @@ jobs:
         with:
           name: Sync_files_to_cloud-x86_64.AppImage
           path: dist/Sync_files_to_cloud-x86_64.AppImage
-      - if: startsWith(github.ref, 'refs/tags/')
-        run: gh release create "$GITHUB_REF_NAME" dist/Sync_files_to_cloud-x86_64.AppImage --generate-notes
+      - if: github.event_name == 'release'
+        run: gh release upload "$GITHUB_REF_NAME" dist/Sync_files_to_cloud-x86_64.AppImage --clobber
         env:
           GH_TOKEN: ${{ github.token }}

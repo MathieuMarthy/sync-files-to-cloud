@@ -38,7 +38,7 @@
 
 ### Linux AppImage
 
-Download `Sync_files_to_cloud-x86_64.AppImage` from the releases (built by the `AppImage` workflow on each `v*` tag, or by hand from the Actions tab), make it executable and run it. GTK and Python are inside; it needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40 and later). `git`, `rclone` or `proton-drive` still come from the system.
+Download `Sync_files_to_cloud-x86_64.AppImage` from the releases (added by the `AppImage` workflow to each published release, or built by hand from the Actions tab), make it executable and run it. GTK and Python are inside; it needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40 and later). `git`, `rclone` or `proton-drive` still come from the system.
 
 The AppImage is read-only, so `config.yaml`, `credentials/`, the logs and the state live in `~/.config/sync-files-to-cloud/` (or in `$SYNC_FILES_TO_CLOUD_DIR`). The first launch copies the example `config.yaml` there: edit it, or use the window. `--gui` opens the window only.
 
