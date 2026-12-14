@@ -99,3 +99,21 @@ def test_folder_parameter_invalid_keep_versions(value):
             exclude_patterns=[],
             keep_versions=value,
         )
+
+
+@pytest.mark.parametrize(
+    "compress, local_path, two_way",
+    [(True, ["/a", "/b"], True), (False, ["/a", "/b"], True), (False, "/tmp/test", "yes")],
+)
+def test_folder_parameter_invalid_two_way(compress, local_path, two_way):
+    with pytest.raises(ConfigInvalidValueException):
+        FolderParameter(
+            name="invalid",
+            cloud_provider="ProtonDrive",
+            sync_interval=60,
+            compress=compress,
+            local_path=local_path,
+            remote_path="/backups",
+            exclude_patterns=[],
+            two_way=two_way,
+        )

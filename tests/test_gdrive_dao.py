@@ -8,6 +8,7 @@ from httplib2 import ServerNotFoundError
 from src.dao.gdriveCloudDAO import GDriveCloudDAO
 from src.exceptions.DaoException import (
     AuthentificationRequiredException,
+    DaoException,
     NoCredentialFileException,
     NoInternet,
 )
@@ -204,3 +205,82 @@ def test_upload_files_network_error(gdrive_dao, tmp_path):
     ):
         with pytest.raises(NoInternet):
             gdrive_dao.upload_files("/remote", [test_file])
+
+
+def test_find_path_id_walks_without_creating(gdrive_dao):
+    with patch.object(
+        gdrive_dao, "_find_existing_file", side_effect=["folder_id", "file_id"]
+    ) as mock_find:
+        assert gdrive_dao._find_path_id("/backup/it's.txt") == "file_id"
+    mock_find.assert_any_call("backup", "root")
+    mock_find.assert_any_call("it\\'s.txt", "folder_id")
+    gdrive_dao.gdrive_service.files().create.assert_not_called()
+
+
+def test_download_files_writes_file(gdrive_dao, tmp_path):
+    def fake_downloader(fh, request):
+        fh.write(b"remote")
+        downloader = MagicMock()
+        downloader.next_chunk.return_value = (None, True)
+        return downloader
+
+    with patch.object(gdrive_dao, "_find_path_id", return_value="file_id"), patch(
+        "googleapiclient.http.MediaIoBaseDownload", side_effect=fake_downloader
+    ):
+        gdrive_dao.download_files("/backup", ["sub/a.txt"], tmp_path)
+
+    gdrive_dao.gdrive_service.files().get_media.assert_called_with(fileId="file_id")
+    assert (tmp_path / "sub" / "a.txt").read_bytes() == b"remote"
+
+
+def test_download_files_missing_raises(gdrive_dao, tmp_path):
+    with patch.object(gdrive_dao, "_find_path_id", return_value=None):
+        with pytest.raises(DaoException):
+            gdrive_dao.download_files("/backup", ["a.txt"], tmp_path)
+
+
+def test_list_files_walks_subfolders_and_pages(gdrive_dao):
+    pages = {
+        ("folder_id", None): {
+            "files": [
+                {"id": "sub_id", "name": "sub", "mimeType": "application/vnd.google-apps.folder"},
+                {"id": "doc_id", "name": "notes", "mimeType": "application/vnd.google-apps.document"},
+            ],
+            "nextPageToken": "p2",
+        },
+        ("folder_id", "p2"): {
+            "files": [{"id": "a_id", "name": "a.txt", "mimeType": "text/plain", "md5Checksum": "md5a"}]
+        },
+        ("sub_id", None): {
+            "files": [{"id": "b_id", "name": "b.txt", "mimeType": "text/plain", "md5Checksum": "md5b"}]
+        },
+    }
+
+    def fake_list(q, pageToken=None, **kwargs):
+        request = MagicMock()
+        request.execute.return_value = pages[(q.split("'")[1], pageToken)]
+        return request
+
+    gdrive_dao.gdrive_service.files().list.side_effect = fake_list
+    with patch.object(gdrive_dao, "_find_path_id", return_value="folder_id"):
+        assert gdrive_dao.list_files("/backup") == {"a.txt": "md5a", "sub/b.txt": "md5b"}
+
+
+def test_list_files_missing_folder(gdrive_dao):
+    with patch.object(gdrive_dao, "_find_path_id", return_value=None):
+        assert gdrive_dao.list_files("/backup") == {}
+
+
+def test_delete_files_trashes(gdrive_dao):
+    with patch.object(gdrive_dao, "_find_path_id", side_effect=["file_id", None]):
+        gdrive_dao.delete_files("/backup", ["a.txt", "gone.txt"])
+    gdrive_dao.gdrive_service.files().update.assert_called_once_with(
+        fileId="file_id", body={"trashed": True}
+    )
+
+
+def test_file_hash(gdrive_dao):
+    gdrive_dao.gdrive_service.files().get().execute.return_value = {"md5Checksum": "md5zip"}
+    with patch.object(gdrive_dao, "_find_path_id", side_effect=["file_id", None]):
+        assert gdrive_dao.file_hash("/backup", "a.zip") == "md5zip"
+        assert gdrive_dao.file_hash("/backup", "b.zip") is None

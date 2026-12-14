@@ -15,6 +15,7 @@ from src.dao.protonDriveCloudDAO import (
 from src.exceptions.DaoException import (
     AuthentificationRequiredException,
     DaoConnectionException,
+    DaoException,
     NoInternet,
 )
 
@@ -257,9 +258,40 @@ def test_ensure_folder_exists_creates_missing_folders(proton_dao):
         assert "/my-files/new_dir" in proton_dao._folder_cache
 
 
-def test_download_files_not_implemented(proton_dao):
-    with pytest.raises(NotImplementedError):
-        proton_dao.download_files()
+def test_download_files_cli(proton_dao, tmp_path):
+    with patch("subprocess.run", return_value=MagicMock(returncode=0)) as mock_run:
+        proton_dao.download_files("/backup", ["sub/a.txt"], tmp_path)
+
+    assert mock_run.call_args[0][0] == [
+        "proton-drive",
+        "filesystem",
+        "download",
+        "-f",
+        "remove",
+        "/my-files/backup/sub/a.txt",
+        str(tmp_path / "sub"),
+    ]
+    assert (tmp_path / "sub").is_dir()
+
+
+def test_download_files_rclone(proton_dao, tmp_path):
+    proton_dao.backend = "rclone"
+    with patch("subprocess.run", return_value=MagicMock(returncode=0)) as mock_run:
+        proton_dao.download_files("backup", ["a.txt"], tmp_path)
+
+    assert mock_run.call_args[0][0] == [
+        "rclone",
+        "copyto",
+        "protondrive:backup/a.txt",
+        str(tmp_path / "a.txt"),
+    ]
+
+
+def test_download_files_not_found_raises(proton_dao, tmp_path):
+    res = MagicMock(returncode=1, stderr="", stdout="Node not found: backup")
+    with patch("subprocess.run", return_value=res):
+        with pytest.raises(DaoException):
+            proton_dao.download_files("/backup", ["a.txt"], tmp_path)
 
 
 
@@ -349,3 +381,55 @@ def test_keep_versions_upload_failure_restores_old_version(versioned_dao):
 
     old_name = calls[1][2]
     assert calls[-1] == ["rename", f"/my-files/backup/{old_name}", "data.zip"]
+
+
+def _node(name, type_, sha1=None):
+    node = {"name": {"ok": True, "value": name}, "type": type_}
+    if sha1:
+        node["activeRevision"] = {"claimedDigests": {"sha1": sha1}}
+    return node
+
+
+def test_list_files_cli_walks_subfolders(proton_dao):
+    listings = {
+        "/my-files/backup": [_node("sub", "folder"), _node("a.txt", "file", "sha_a")],
+        "/my-files/backup/sub": [_node("b.txt", "file")],
+    }
+
+    def run(cmd, **kwargs):
+        return MagicMock(returncode=0, stdout=json.dumps(listings[cmd[-1]]))
+
+    with patch("subprocess.run", side_effect=run):
+        assert proton_dao.list_files("backup") == {"a.txt": "sha_a", "sub/b.txt": ""}
+
+
+def test_list_files_cli_missing_folder(proton_dao):
+    res = MagicMock(returncode=1, stderr="", stdout="Node not found: backup")
+    with patch("subprocess.run", return_value=res):
+        assert proton_dao.list_files("backup") == {}
+
+
+def test_list_files_rclone(proton_dao):
+    proton_dao.backend = "rclone"
+    out = json.dumps([{"Path": "sub/a.txt", "Hashes": {"sha1": "sha_a"}}])
+    with patch("subprocess.run", return_value=MagicMock(returncode=0, stdout=out)) as mock_run:
+        assert proton_dao.list_files("backup") == {"sub/a.txt": "sha_a"}
+    assert mock_run.call_args[0][0][-1] == "protondrive:backup"
+
+
+def test_delete_files_cli_trashes(proton_dao):
+    with patch("subprocess.run", return_value=MagicMock(returncode=0)) as mock_run:
+        proton_dao.delete_files("backup", ["sub/a.txt"])
+    assert mock_run.call_args[0][0] == [
+        "proton-drive", "filesystem", "trash", "/my-files/backup/sub/a.txt"
+    ]
+
+
+def test_file_hash_cli(proton_dao):
+    found = MagicMock(returncode=0, stdout=json.dumps(_node("shared.zip", "file", "sha_zip")))
+    with patch("subprocess.run", return_value=found) as mock_run:
+        assert proton_dao.file_hash("backup", "shared.zip") == "sha_zip"
+    assert mock_run.call_args[0][0][-1] == "/my-files/backup/shared.zip"
+
+    with patch("subprocess.run", return_value=MagicMock(returncode=1, stdout="")):
+        assert proton_dao.file_hash("backup", "shared.zip") is None

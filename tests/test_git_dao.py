@@ -11,6 +11,7 @@ from src.dao.gitCloudDAO import GitCloudDAO
 from src.exceptions.DaoException import (
     AuthentificationRequiredException,
     DaoConnectionException,
+    DaoException,
     NoCredentialFileException,
     NoInternet,
 )
@@ -234,6 +235,56 @@ def test_upload_files_skips_identical_md5(git_dao, tmp_path):
         mock_copy.assert_not_called()
 
 
-def test_download_files_not_implemented(git_dao):
-    with pytest.raises(NotImplementedError):
-        git_dao.download_files()
+def test_download_files_copies_from_cached_repo(git_dao, tmp_path):
+    git_dao.repo = MagicMock()
+    git_dao.local_repo_path = tmp_path / "repo"
+    (git_dao.local_repo_path / "backups" / "sub").mkdir(parents=True)
+    (git_dao.local_repo_path / "backups" / "sub" / "a.txt").write_text("remote")
+
+    git_dao.download_files("/backups", ["sub/a.txt"], tmp_path / "staging")
+
+    assert (tmp_path / "staging" / "sub" / "a.txt").read_text() == "remote"
+
+
+def test_download_files_missing_raises(git_dao, tmp_path):
+    git_dao.repo = MagicMock()
+    git_dao.local_repo_path = tmp_path / "repo"
+    with pytest.raises(DaoException):
+        git_dao.download_files("backups", ["nope.txt"], tmp_path)
+
+
+def test_list_files_ignores_git_folder(git_dao, tmp_path):
+    git_dao.repo = MagicMock()
+    git_dao.local_repo_path = tmp_path / "repo"
+    (git_dao.local_repo_path / ".git").mkdir(parents=True)
+    (git_dao.local_repo_path / ".git" / "HEAD").write_text("ref")
+    (git_dao.local_repo_path / "sub").mkdir()
+    (git_dao.local_repo_path / "sub" / "a.txt").write_text("a")
+
+    assert git_dao.list_files("/") == {"sub/a.txt": "0cc175b9c0f1b6a831c399e269772661"}
+    assert git_dao.list_files("/missing") == {}
+
+
+def test_delete_files_commits_removal(git_dao, tmp_path):
+    git_dao.repo = MagicMock()
+    git_dao.local_repo_path = tmp_path / "repo"
+    (git_dao.local_repo_path / "backups").mkdir(parents=True)
+    (git_dao.local_repo_path / "backups" / "a.txt").write_text("a")
+    git_dao.repo.git.status.return_value = " D backups/a.txt"
+
+    git_dao.delete_files("backups", ["a.txt"])
+
+    assert not (git_dao.local_repo_path / "backups" / "a.txt").exists()
+    git_dao.repo.git.add.assert_called_once_with("backups")
+    git_dao.repo.git.commit.assert_called_once()
+    git_dao.repo.git.push.assert_called_once()
+
+
+def test_file_hash(git_dao, tmp_path):
+    git_dao.repo = MagicMock()
+    git_dao.local_repo_path = tmp_path / "repo"
+    (git_dao.local_repo_path / "backups").mkdir(parents=True)
+    (git_dao.local_repo_path / "backups" / "a.zip").write_text("a")
+
+    assert git_dao.file_hash("backups", "a.zip") == "0cc175b9c0f1b6a831c399e269772661"
+    assert git_dao.file_hash("backups", "b.zip") is None
