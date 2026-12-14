@@ -44,6 +44,10 @@ def _describe(state: dict | None) -> str:
     return f"Up to date · {when}"
 
 
+def _describe_folder(folder: FolderParameter, state: dict | None) -> str:
+    return f"Paused · {_describe(state)}" if folder.paused else _describe(state)
+
+
 def _icon_button(icon: str, tooltip: str, on_click) -> Gtk.Button:
     button = Gtk.Button(icon_name=icon, tooltip_text=tooltip, valign=Gtk.Align.CENTER)
     button.add_css_class("flat")
@@ -55,6 +59,7 @@ class FolderDialog(Adw.Dialog):
     def __init__(self, folder: FolderParameter | None, on_saved):
         super().__init__(title="Edit folder" if folder else "Add folder", content_width=520, content_height=640)
         self.old_name = folder.name if folder else None
+        self.paused = bool(folder and folder.paused)
         self.on_saved = on_saved
 
         self.name = Adw.EntryRow(title="Name", text=folder.name if folder else "")
@@ -184,6 +189,8 @@ class FolderDialog(Adw.Dialog):
         }
         if self.two_way.get_active():
             entry["two_way"] = True
+        if self.paused:
+            entry["paused"] = True
         if self._provider() == CloudProvider.GIT.value:
             entry["repository_url"] = self.repository_url.get_text().strip()
             entry["branch"] = self.branch.get_text().strip() or "main"
@@ -216,7 +223,7 @@ class Window(Adw.ApplicationWindow):
         self.config_mtime = None
         self.log_size = None
         self.group = None
-        self.rows: dict[str, Adw.ActionRow] = {}
+        self.rows: dict[str, tuple[FolderParameter, Adw.ActionRow]] = {}
 
         self.page = Adw.PreferencesPage()
         self.log_view = Gtk.TextView(
@@ -234,6 +241,10 @@ class Window(Adw.ApplicationWindow):
             title_widget=Adw.ViewSwitcher(stack=stack, policy=Adw.ViewSwitcherPolicy.WIDE)
         )
         header.pack_start(_icon_button("list-add-symbolic", "Add a folder", self._add))
+        header.pack_start(
+            Gtk.ToggleButton(icon_name="media-playback-pause-symbolic", tooltip_text="Pause all syncing",
+                             action_name="win.paused", css_classes=["flat"])
+        )
         header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", tooltip_text="Menu", menu_model=self._menu()))
         self.banner = Adw.Banner(title="The scheduler is not running: start main.py to sync")
         view = Adw.ToolbarView(content=stack)
@@ -260,7 +271,6 @@ class Window(Adw.ApplicationWindow):
 
         menu = Gio.Menu()
         scheduler = Gio.Menu()
-        scheduler.append("Pause syncing", "win.paused")
         scheduler.append("Sync all now", "win.sync-all")
         scheduler.append("Stop the scheduler", "win.stop")
         menu.append_section(None, scheduler)
@@ -280,8 +290,9 @@ class Window(Adw.ApplicationWindow):
         self.toasts.add_toast(Adw.Toast(title="Applies at the next start of the scheduler"))
 
     def _sync_all(self):
-        for name in self.rows:
-            StateService.request_sync(name)
+        for name, (folder, _row) in self.rows.items():
+            if not folder.paused:
+                StateService.request_sync(name)
         self.toasts.add_toast(Adw.Toast(title="Sync of all folders requested"))
 
     def _stop(self):
@@ -305,8 +316,8 @@ class Window(Adw.ApplicationWindow):
             self._build_folders()
 
         state = StateService.read_state()
-        for name, row in self.rows.items():
-            row.set_subtitle(_describe(state.get(name)))
+        for name, (folder, row) in self.rows.items():
+            row.set_subtitle(_describe_folder(folder, state.get(name)))
         running = StateService.scheduler_running()
         self.banner.set_revealed(not running)
         # pause and stop only reach a running scheduler (it clears both when it starts)
@@ -334,13 +345,25 @@ class Window(Adw.ApplicationWindow):
             return
         for folder in folders:
             row = Adw.ActionRow(title=folder.name, use_markup=False)
+            row.add_suffix(
+                _icon_button("media-playback-start-symbolic", "Resume", lambda f=folder: self._set_folder_paused(f, False))
+                if folder.paused
+                else _icon_button("media-playback-pause-symbolic", "Pause", lambda f=folder: self._set_folder_paused(f, True))
+            )
             row.add_suffix(_icon_button("view-refresh-symbolic", "Sync now", lambda f=folder: self._sync_now(f)))
             row.add_suffix(
                 _icon_button("document-edit-symbolic", "Edit", lambda f=folder: FolderDialog(f, self._reload).present(self))
             )
             row.add_suffix(_icon_button("user-trash-symbolic", "Delete", lambda f=folder: self._delete(f)))
             self.group.add(row)
-            self.rows[folder.name] = row
+            self.rows[folder.name] = (folder, row)
+
+    def _set_folder_paused(self, folder: FolderParameter, paused: bool):
+        try:
+            ConfigService.set_folder_paused(folder.name, paused)
+        except (ConfigException, OSError) as e:
+            self.toasts.add_toast(Adw.Toast(title=str(e), use_markup=False))
+        self._reload()
 
     def _sync_now(self, folder: FolderParameter):
         StateService.request_sync(folder.name)

@@ -110,21 +110,23 @@ def apply_config(jobs: list) -> list:
     """Schedules the folders of config.yaml; jobs = [(folder, job)] already scheduled.
 
     Unchanged folders keep their job and timer, removed or changed ones are cancelled,
-    new or changed ones are synced now then scheduled.
+    new or changed ones are synced now then scheduled. Paused folders get no job (None).
     """
     folders = FoldersConfig().folders_parameters
     kept = []
     for folder, job in jobs:
         if folder in folders:
             kept.append((folder, job))
-        else:
+        elif job:
             schedule.cancel_job(job)
     for folder in folders:
         if all(folder != f for f, _ in kept):
-            start_sync_folder(folder)
-            job = schedule.every(folder.sync_interval).minutes.do(
-                start_sync_folder, folder=folder
-            )
+            job = None
+            if not folder.paused:
+                start_sync_folder(folder)
+                job = schedule.every(folder.sync_interval).minutes.do(
+                    start_sync_folder, folder=folder
+                )
             kept.append((folder, job))
     return kept
 
@@ -154,7 +156,8 @@ def main():
 
     def sync_all():
         for folder, _ in jobs:
-            StateService.request_sync(folder.name)
+            if not folder.paused:
+                StateService.request_sync(folder.name)
 
     if projectConfig.tray:
         # menu actions run in the event loop thread: they only set flags or write requests

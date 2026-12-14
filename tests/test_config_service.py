@@ -99,3 +99,14 @@ def test_set_tray(config_file):
 
     ConfigService.set_tray(True)
     assert yaml.safe_load(config_file.read_text())["tray"] is True
+
+
+def test_pause_and_resume_folder(config_file):
+    ConfigService.set_folder_paused("a", True)
+    assert FoldersConfig().folders_parameters[0].paused is True
+
+    ConfigService.set_folder_paused("a", False)
+    assert "paused" not in yaml.safe_load(config_file.read_text())["sync"][0]
+
+    with pytest.raises(ConfigException):
+        ConfigService.set_folder_paused("missing", True)

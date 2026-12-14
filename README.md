@@ -157,6 +157,7 @@ exclude_patterns:
 - **exclude_patterns**: List of patterns to exclude files (supports wildcards like `*.tmp`, `folder/*`)
 - **keep_versions** *(optional, ProtonDrive only)*: Number of old versions kept in the trash, `0` deletes them permanently. Default: all are kept
 - **two_way** *(optional)*: `true` to also apply the cloud's changes locally, so several machines can share the folder: new and modified files are downloaded, files deleted on one side are deleted on the other (to the cloud trash). When a file changed on both sides, the local one is kept and the cloud one is saved next to it as `name (conflict <date>).ext`. Needs a single `local_path` folder. With `compress: true`, the cloud zip is downloaded only when another machine changed it, merged file by file, and sent back: give the folder the same `name` on every machine, since it names the zip. Default: `false`, the cloud only receives the local changes
+- **paused** *(optional)*: `true` to stop the timer of this folder; "Sync now" still syncs it, and resuming syncs it at once. Set by the pause button of the window. Default: `false`
 
 At the top of `config.yaml`, `tray: false` removes the system tray icon (default: `true`). It is read when the scheduler starts; the window's menu has the same switch.
 
@@ -179,7 +180,7 @@ The application will:
 
 ### Window
 
-`python gui.py` opens a window that lists the folders with their last sync, syncs a folder now, adds, edits or deletes folders and shows the logs. It talks to `main.py`, which must be running to sync: closing the window stops nothing. Its menu (top right) holds the tray icon's actions: pause or resume syncing, sync all now, stop the scheduler, and show or hide the tray icon.
+`python gui.py` opens a window that lists the folders with their last sync, syncs, pauses or resumes a folder, adds, edits or deletes folders and shows the logs. The pause button next to the add button pauses all syncing until it is pressed again or the scheduler restarts. It talks to `main.py`, which must be running to sync: closing the window stops nothing. Its menu (top right) holds the other tray icon's actions: sync all now, stop the scheduler, and show or hide the tray icon.
 
 It needs GTK 4 and libadwaita with PyGObject. On Linux, install your distribution's packages (`python-gobject` and `libadwaita` on Arch) and create the virtual environment with `python -m venv --system-site-packages venv`.
 

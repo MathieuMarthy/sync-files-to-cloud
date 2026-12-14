@@ -25,6 +25,7 @@ class FolderParameter:
     temp_dir: str | None = None  # where zips are built, default: system temp dir
     keep_versions: int | None = None  # old versions kept in the trash (ProtonDrive), None = all
     two_way: bool = False  # also apply remote changes locally (downloads, deletions)
+    paused: bool = False  # no timer; a "Sync now" still runs it
 
     def __post_init__(self):
         """Validate fields"""
@@ -94,3 +95,7 @@ class FolderParameter:
             raise ConfigInvalidValueException("two_way must be true or false")
         if self.two_way and not isinstance(self.local_path, str):
             raise ConfigInvalidValueException("two_way needs a single local_path folder")
+
+        # field: paused
+        if not isinstance(self.paused, bool):
+            raise ConfigInvalidValueException("paused must be true or false")

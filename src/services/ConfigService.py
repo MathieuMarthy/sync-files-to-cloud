@@ -55,6 +55,19 @@ def set_tray(enabled: bool):
     _write({"tray": enabled, **config})  # at the top, easy to find by hand
 
 
+def set_folder_paused(name: str, paused: bool):
+    """The scheduler reloads config.yaml: a paused folder loses its timer, a resumed one syncs now."""
+    config = _read()
+    folder = next((f for f in config["sync"] if f["name"] == name), None)
+    if folder is None:  # removed from config.yaml meanwhile
+        raise ConfigInvalidValueException(f"No folder named '{name}'")
+    if paused:
+        folder["paused"] = True
+    else:
+        folder.pop("paused", None)
+    _write(config)
+
+
 def delete_folder(name: str):
     config = _read()
     config["sync"] = [f for f in config["sync"] if f["name"] != name]
