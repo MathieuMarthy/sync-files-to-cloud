@@ -1,3 +1,4 @@
+import json
 import logging
 import os.path
 import tempfile
@@ -6,12 +7,16 @@ from pathlib import Path
 
 import pathspec
 
+from src import utils
 from src.dao.get_clouddao_from_cloud_enum import get_clouddao_from_cloud_enum
 from src.exceptions.DaoException import NoInternet
 from src.models.sync_parameters import FolderParameter
 
 # Utiliser le logger du projet
 logger = logging.getLogger("sync_files_to_cloud")
+
+# one manifest per folder: state of the files at the last successful upload
+MANIFEST_DIR = utils.path("manifests")
 
 
 class SyncService:
@@ -35,6 +40,22 @@ class SyncService:
             logger.info("No files to sync. Exiting.")
             return
 
+        # Keep only what changed since the last successful upload
+        old_manifest = self._read_manifest()
+        manifest = self._build_manifest(files, old_manifest)
+        changed = [
+            file
+            for file in files
+            if old_manifest.get(str(file), {}).get("md5") != manifest[str(file)]["md5"]
+        ]
+        # a deleted file changes the zip, not the uncompressed upload
+        if not changed and (not self.folder.compress or manifest.keys() == old_manifest.keys()):
+            logger.info(f"No changes for folder: '{self.folder.name}'")
+            return
+
+        if not self.folder.compress:
+            files = changed
+
         # Compress files if needed
         zip_path = None
         if self.folder.compress:
@@ -50,9 +71,65 @@ class SyncService:
             logger.info(f"Sync {len(files)} files for folder: '{self.folder.name}'")
         except NoInternet as e:
             logger.error(f"failed to upload files to the cloud, error: {str(e)}")
+        else:
+            self._write_manifest(manifest)
         finally:
             if zip_path is not None and os.path.exists(zip_path):
                 os.remove(zip_path)
+
+    def _manifest_path(self) -> str:
+        return os.path.join(MANIFEST_DIR, f"{self.folder.name}.json")
+
+    def _manifest_target(self) -> dict:
+        """What the manifest was uploaded to: if it changes, the manifest says nothing."""
+        return {
+            "cloud_provider": self.folder.cloud_provider.value,
+            "remote_path": self.folder.remote_path,
+            "compress": self.folder.compress,
+            "repository_url": self.folder.repository_url,
+            "branch": self.folder.branch,
+        }
+
+    def _read_manifest(self) -> dict:
+        """Returns {path: {size, mtime_ns, md5}} of the last successful upload, {} if none."""
+        try:
+            with open(self._manifest_path(), "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if data["target"] != self._manifest_target():
+                return {}
+            return data["files"]
+        except FileNotFoundError:
+            return {}
+        except (json.JSONDecodeError, KeyError, TypeError) as e:
+            logger.warning(f"Invalid manifest '{self._manifest_path()}', ignored: {e}")
+            return {}
+
+    def _write_manifest(self, files: dict):
+        os.makedirs(MANIFEST_DIR, exist_ok=True)
+        tmp_path = self._manifest_path() + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump({"target": self._manifest_target(), "files": files}, f)
+        # atomic: a crash never leaves a half-written manifest
+        os.replace(tmp_path, self._manifest_path())
+
+    def _build_manifest(self, files: list[Path], old_manifest: dict) -> dict:
+        manifest = {}
+        for file in files:
+            stat = file.stat()
+            entry = old_manifest.get(str(file))
+            # same size and date: reuse the md5 instead of reading the file again
+            if not (
+                entry
+                and entry.get("size") == stat.st_size
+                and entry.get("mtime_ns") == stat.st_mtime_ns
+            ):
+                entry = {
+                    "size": stat.st_size,
+                    "mtime_ns": stat.st_mtime_ns,
+                    "md5": utils.calculate_md5(file),
+                }
+            manifest[str(file)] = entry
+        return manifest
 
     def _get_files(self) -> list[Path]:
         if isinstance(self.folder.local_path, list):

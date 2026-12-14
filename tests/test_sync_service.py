@@ -10,6 +10,14 @@ from src.models.sync_parameters import CloudProvider, FolderParameter
 from src.services.SyncService import SyncService
 
 
+@pytest.fixture(autouse=True)
+def manifest_dir(tmp_path, monkeypatch):
+    # never write manifests into the project during tests
+    path = tmp_path / "manifests"
+    monkeypatch.setattr("src.services.SyncService.MANIFEST_DIR", str(path))
+    return path
+
+
 @pytest.fixture
 def make_folder():
     def _create(
@@ -238,3 +246,96 @@ def test_compress_files_removes_partial_zip_on_error(make_folder, tmp_path):
         SyncService(folder)._compress_files([src / "a.txt", src / "missing.txt"])
 
     assert list(zip_dir.iterdir()) == []
+
+
+def _sync(folder, upload_error=None):
+    """Runs one sync with a mocked DAO, returns the files passed to upload_files (None if not called)."""
+    mock_dao = MagicMock()
+    mock_dao.upload_files.side_effect = upload_error
+    with patch(
+        "src.services.SyncService.get_clouddao_from_cloud_enum",
+        return_value=mock_dao,
+    ):
+        SyncService(folder).sync_folder()
+    if not mock_dao.upload_files.called:
+        return None
+    return mock_dao.upload_files.call_args[0][1]
+
+
+def test_sync_uploads_only_changed_files(make_folder, tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    a, b = src / "a.txt", src / "b.txt"
+    a.write_text("a")
+    b.write_text("b")
+    folder = make_folder(local_path=str(src))
+
+    assert set(_sync(folder)) == {a, b}
+    assert _sync(folder) is None  # nothing changed
+
+    b.write_text("b2")
+    assert _sync(folder) == [b]
+
+    c = src / "c.txt"
+    c.write_text("c")
+    a.unlink()  # a local deletion is not uploaded
+    assert _sync(folder) == [c]
+
+
+def test_sync_same_content_new_date_not_uploaded(make_folder, tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    a = src / "a.txt"
+    a.write_text("a")
+    folder = make_folder(local_path=str(src))
+    _sync(folder)
+
+    os.utime(a, ns=(0, 0))
+    assert _sync(folder) is None
+
+
+def test_sync_failed_upload_keeps_files_pending(make_folder, tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    a = src / "a.txt"
+    a.write_text("a")
+    folder = make_folder(local_path=str(src))
+
+    _sync(folder, upload_error=NoInternet("network down"))
+    assert _sync(folder) == [a]
+
+
+def test_sync_new_target_uploads_everything(make_folder, tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    a = src / "a.txt"
+    a.write_text("a")
+    _sync(make_folder(local_path=str(src)))
+
+    assert _sync(make_folder(local_path=str(src), remote_path="/other")) == [a]
+
+
+def test_sync_invalid_manifest_uploads_everything(make_folder, tmp_path, manifest_dir):
+    src = tmp_path / "src"
+    src.mkdir()
+    a = src / "a.txt"
+    a.write_text("a")
+    folder = make_folder(local_path=str(src))
+    _sync(folder)
+
+    (manifest_dir / f"{folder.name}.json").write_text("{not json")
+    assert _sync(folder) == [a]
+
+
+def test_sync_compressed_skips_unchanged_and_rezips_on_delete(make_folder, tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a.txt").write_text("a")
+    (src / "b.txt").write_text("b")
+    folder = make_folder(local_path=str(src), compress=True, temp_dir=str(tmp_path))
+
+    assert _sync(folder) is not None
+    assert _sync(folder) is None
+
+    (src / "b.txt").unlink()
+    assert _sync(folder) is not None
