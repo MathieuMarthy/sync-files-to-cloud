@@ -1,0 +1,73 @@
+"""Files shared by the scheduler and the window: they run in two processes."""
+
+import json
+import os
+import threading
+from datetime import datetime
+
+from src import utils
+
+STATE_FILE = utils.path("state.json")  # {folder name: {status, last_sync, error}}, written by the scheduler
+SYNC_NOW_DIR = utils.path("sync_now")  # one empty file per folder to sync now, written by the window
+LOCK_FILE = utils.path("scheduler.lock")
+
+_state_lock = threading.Lock()  # syncs also run from the notification thread
+
+
+def read_state() -> dict:
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def set_folder_state(name: str, status: str, error: str | None = None):
+    """status: "running", "ok" or "error"; last_sync is when the last sync ended."""
+    with _state_lock:
+        state = read_state()
+        entry = state.get(name, {})
+        entry.update(status=status, error=error)
+        if status != "running":
+            entry["last_sync"] = datetime.now().isoformat(timespec="seconds")
+        state[name] = entry
+        tmp_path = STATE_FILE + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2)
+        os.replace(tmp_path, STATE_FILE)  # the window never reads a half-written file
+
+
+def request_sync(name: str):
+    os.makedirs(SYNC_NOW_DIR, exist_ok=True)
+    open(os.path.join(SYNC_NOW_DIR, name), "w").close()
+
+
+def pop_sync_requests() -> list[str]:
+    try:
+        names = os.listdir(SYNC_NOW_DIR)
+    except FileNotFoundError:
+        return []
+    for name in names:
+        os.remove(os.path.join(SYNC_NOW_DIR, name))
+    return names
+
+
+def acquire_scheduler_lock():
+    """Returns the open lock file (keep it until exit), None if another scheduler holds it.
+
+    The OS releases the lock when the process dies, even after a crash.
+    """
+    lock_file = open(LOCK_FILE, "a")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock_file.close()
+        return None
+    return lock_file

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import threading
 from time import sleep
 import traceback
@@ -7,11 +8,15 @@ import traceback
 import schedule
 
 from config import ProjectConfig, FoldersConfig
+from src import utils
 from src.dao.get_clouddao_from_cloud_enum import get_clouddao_from_cloud_enum
-from src.exceptions.DaoException import AuthentificationRequiredException
+from src.exceptions.DaoException import AuthentificationRequiredException, NoInternet
 from src.models.sync_parameters import FolderParameter
+from src.services import StateService
 from src.services.NotificationService import NotificationService
 from src.services.SyncService import SyncService
+
+CONFIG_FILE = utils.path("config.yaml")
 
 projectConfig = ProjectConfig()
 
@@ -37,10 +42,15 @@ def start_event_loop(loop):
 
 def start_sync_folder(folder: FolderParameter, is_second_attempt: bool = False):
     sync_service = SyncService(folder)
+    StateService.set_folder_state(folder.name, "running")
 
     try:
         sync_service.sync_folder()
+        StateService.set_folder_state(folder.name, "ok")
+    except NoInternet:
+        StateService.set_folder_state(folder.name, "error", "No internet connection")
     except AuthentificationRequiredException:
+        StateService.set_folder_state(folder.name, "error", "Reconnection required")
         if is_second_attempt:
             logger.error(
                 f"Reconnection attempt failed for folder: {folder.name}. Check credentials."
@@ -58,6 +68,7 @@ def start_sync_folder(folder: FolderParameter, is_second_attempt: bool = False):
                 event_loop,
             )
     except Exception as e:
+        StateService.set_folder_state(folder.name, "error", str(e) or type(e).__name__)
         logger.error(
             f"An unexpected error occurred during sync for folder: {folder.name}. Error: {traceback.format_exc()}"
         )
@@ -76,8 +87,36 @@ def reconnect_and_sync(folder: FolderParameter):
     start_sync_folder(folder, is_second_attempt=True)
 
 
+def apply_config(jobs: list) -> list:
+    """Schedules the folders of config.yaml; jobs = [(folder, job)] already scheduled.
+
+    Unchanged folders keep their job and timer, removed or changed ones are cancelled,
+    new or changed ones are synced now then scheduled.
+    """
+    folders = FoldersConfig().folders_parameters
+    kept = []
+    for folder, job in jobs:
+        if folder in folders:
+            kept.append((folder, job))
+        else:
+            schedule.cancel_job(job)
+    for folder in folders:
+        if all(folder != f for f, _ in kept):
+            start_sync_folder(folder)
+            job = schedule.every(folder.sync_interval).minutes.do(
+                start_sync_folder, folder=folder
+            )
+            kept.append((folder, job))
+    return kept
+
+
 def main():
     global event_loop
+
+    lock = StateService.acquire_scheduler_lock()
+    if lock is None:
+        logger.error("Another scheduler is already running on this config.yaml, exiting.")
+        raise SystemExit("Another scheduler is already running on this config.yaml.")
 
     # Create and start the event loop in a separate thread
     event_loop = asyncio.new_event_loop()
@@ -86,22 +125,35 @@ def main():
     )
     loop_thread.start()
 
-    folders_config = FoldersConfig()
-
-    # Initialize connections for each folder's cloud provider
-    # to check if credentials are valid
-    for folder_config in folders_config.folders_parameters:
-        # first run
-        start_sync_folder(folder_config)
-
-        # schedule the sync job
-        schedule.every(folder_config.sync_interval).minutes.do(
-            start_sync_folder, folder=folder_config
-        )
+    config_mtime = os.path.getmtime(CONFIG_FILE)
+    jobs = apply_config([])
 
     try:
         while True:
             schedule.run_pending()
+
+            # config.yaml edited (by hand or by the window): reload it
+            try:
+                mtime = os.path.getmtime(CONFIG_FILE)
+            except FileNotFoundError:  # an editor is replacing it
+                mtime = config_mtime
+            if mtime != config_mtime:
+                config_mtime = mtime
+                try:
+                    jobs = apply_config(jobs)
+                    logger.info("config.yaml reloaded")
+                except Exception:
+                    logger.error(
+                        f"Invalid config.yaml, previous config kept: {traceback.format_exc()}"
+                    )
+
+            for name in StateService.pop_sync_requests():
+                folder = next((f for f, _ in jobs if f.name == name), None)
+                if folder is None:
+                    logger.warning(f"Sync requested for unknown folder: '{name}'")
+                else:
+                    start_sync_folder(folder)
+
             sleep(1)
     except KeyboardInterrupt:
         logger.info("Shutting down...")
