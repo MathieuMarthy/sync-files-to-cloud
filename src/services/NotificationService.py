@@ -1,3 +1,4 @@
+import filecmp
 import functools
 import logging
 import os
@@ -24,7 +25,7 @@ def app_icon() -> Icon:
     data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
     target = data_home / "icons" / "hicolor" / "256x256" / "apps" / f"{ICON_NAME}.png"
     try:
-        if not target.exists():
+        if not target.exists() or not filecmp.cmp(ICON_FILE, target, shallow=False):  # replace an old logo
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ICON_FILE, target)
     except OSError:
