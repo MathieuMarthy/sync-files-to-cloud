@@ -22,6 +22,7 @@ class FolderParameter:
     exclude_patterns: list[str]
     repository_url: str | None = None
     branch: str | None = "main"
+    temp_dir: str | None = None  # where zips are built, default: system temp dir
 
     def __post_init__(self):
         """Validate fields"""

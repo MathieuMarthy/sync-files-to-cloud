@@ -36,18 +36,23 @@ class SyncService:
             return
 
         # Compress files if needed
+        zip_path = None
         if self.folder.compress:
-            files = [self._compress_files(files)]
+            zip_path = self._compress_files(files)
+            files = [zip_path]
             local_base_path = None  # No structure preservation needed for zip
         else:
             local_base_path = Path(self.folder.local_path)
 
-        # Upload files
+        # Upload files, the zip is removed whatever happens
         try:
             dao.upload_files(self.folder.remote_path, files, local_base_path)
             logger.info(f"Sync {len(files)} files for folder: '{self.folder.name}'")
         except NoInternet as e:
             logger.error(f"failed to upload files to the cloud, error: {str(e)}")
+        finally:
+            if zip_path is not None and os.path.exists(zip_path):
+                os.remove(zip_path)
 
     def _get_files(self) -> list[Path]:
         if isinstance(self.folder.local_path, list):
@@ -96,13 +101,14 @@ class SyncService:
         return filtered_files
 
     def _compress_files(self, files_to_compress: list[Path]) -> str:
-        # Get the system temp directory
-        temp_dir = tempfile.gettempdir()
+        # /tmp is often a tmpfs (RAM): temp_dir lets the user pick a folder on disk
+        temp_dir = self.folder.temp_dir or tempfile.gettempdir()
 
         # Full path to the zip file
         zip_name = f"{self.folder.name}.zip"
         zip_path = os.path.join(temp_dir, zip_name)
 
+        common_path = None
         if isinstance(self.folder.local_path, list):
             try:
                 common_path = Path(os.path.commonpath(self.folder.local_path))
@@ -117,6 +123,18 @@ class SyncService:
 
         # Create the zip file
         logger.debug(f"Compressing {len(files_to_compress)} files to '{zip_path}'")
+        try:
+            self._write_zip(zip_path, files_to_compress, common_path)
+        except BaseException:
+            # Do not leave a half-written archive behind
+            if os.path.exists(zip_path):
+                os.remove(zip_path)
+            raise
+
+        logger.debug("Compression completed")
+        return zip_path
+
+    def _write_zip(self, zip_path: str, files_to_compress: list[Path], common_path):
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
             for file in files_to_compress:
                 # Add file with only its basename (not full path)
@@ -129,6 +147,3 @@ class SyncService:
                         zf.write(file, arcname)
                 else:
                     zf.write(file, str(Path(file).relative_to(self.folder.local_path)))
-
-        logger.debug("Compression completed")
-        return zip_path

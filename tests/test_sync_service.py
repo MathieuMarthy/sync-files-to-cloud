@@ -20,6 +20,7 @@ def make_folder():
         local_path="/tmp",
         remote_path="/backups",
         exclude_patterns=None,
+        temp_dir=None,
     ):
         return FolderParameter(
             name=name,
@@ -29,6 +30,7 @@ def make_folder():
             local_path=local_path,
             remote_path=remote_path,
             exclude_patterns=exclude_patterns or [],
+            temp_dir=temp_dir,
         )
 
     return _create
@@ -106,7 +108,9 @@ def test_compress_files(make_folder, tmp_path):
     f1 = tmp_path / "hello.txt"
     f1.write_text("hello world")
 
-    folder = make_folder(local_path=str(tmp_path), compress=True)
+    zip_dir = tmp_path / "zips"
+    zip_dir.mkdir()
+    folder = make_folder(local_path=str(tmp_path), compress=True, temp_dir=str(zip_dir))
     service = SyncService(folder)
 
     zip_path = service._compress_files([f1])
@@ -192,3 +196,45 @@ def test_sync_folder_handles_no_internet(make_folder, tmp_path):
         # Should catch NoInternet and log error without raising unhandled exception
         service.sync_folder()
         mock_dao.upload_files.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "upload_error", [None, NoInternet("network down"), RuntimeError("boom")]
+)
+def test_sync_folder_removes_zip(make_folder, tmp_path, upload_error):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "data.txt").write_text("content")
+    zip_dir = tmp_path / "zips"
+    zip_dir.mkdir()
+
+    folder = make_folder(local_path=str(src), compress=True, temp_dir=str(zip_dir))
+    mock_dao = MagicMock()
+    mock_dao.upload_files.side_effect = upload_error
+
+    with patch(
+        "src.services.SyncService.get_clouddao_from_cloud_enum",
+        return_value=mock_dao,
+    ):
+        try:
+            SyncService(folder).sync_folder()
+        except RuntimeError:
+            pass
+
+    # zip was built in temp_dir, then removed
+    assert str(mock_dao.upload_files.call_args[0][1][0]).startswith(str(zip_dir))
+    assert list(zip_dir.iterdir()) == []
+
+
+def test_compress_files_removes_partial_zip_on_error(make_folder, tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a.txt").write_text("a")
+    zip_dir = tmp_path / "zips"
+    zip_dir.mkdir()
+
+    folder = make_folder(local_path=str(src), compress=True, temp_dir=str(zip_dir))
+    with pytest.raises(FileNotFoundError):
+        SyncService(folder)._compress_files([src / "a.txt", src / "missing.txt"])
+
+    assert list(zip_dir.iterdir()) == []

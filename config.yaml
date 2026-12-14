@@ -7,7 +7,8 @@ sync:
     cloud_provider: "GoogleDrive"
     sync_interval: 60 # in minutes
     compress: true
-    local_path: "C:/Users/Username/Documents/Images"
+    # temp_dir: "/home/username/.cache/sync-files-to-cloud" # optional, where the zip is built (default: system temp dir)
+    local_path: /home/username/Documents/Images"
     remote_path: "/images"
     exclude_patterns:
       - "*.tmp"
