@@ -1,6 +1,8 @@
 import asyncio
 import logging
 import os
+import subprocess
+import sys
 import threading
 from time import sleep
 import traceback
@@ -12,7 +14,7 @@ from src import utils
 from src.dao.get_clouddao_from_cloud_enum import get_clouddao_from_cloud_enum
 from src.exceptions.DaoException import AuthentificationRequiredException, NoInternet
 from src.models.sync_parameters import FolderParameter
-from src.services import StateService
+from src.services import StateService, TrayService
 from src.services.NotificationService import NotificationService
 from src.services.SyncService import SyncService
 
@@ -87,6 +89,11 @@ def reconnect_and_sync(folder: FolderParameter):
     start_sync_folder(folder, is_second_attempt=True)
 
 
+def open_window():
+    # the window is its own process: GTK stays out of the scheduler's memory
+    subprocess.Popen([sys.executable, utils.path("gui.py")], cwd=utils.path(""))
+
+
 def apply_config(jobs: list) -> list:
     """Schedules the folders of config.yaml; jobs = [(folder, job)] already scheduled.
 
@@ -125,27 +132,57 @@ def main():
     )
     loop_thread.start()
 
+    jobs = []
+    paused = threading.Event()
+    quitting = threading.Event()
+
+    def toggle_pause():
+        if paused.is_set():
+            paused.clear()
+            logger.info("Syncing resumed")
+        else:
+            paused.set()
+            logger.info("Syncing paused")
+
+    def sync_all():
+        for folder, _ in jobs:
+            StateService.request_sync(folder.name)
+
+    # menu actions run in the event loop thread: they only set flags or write requests
+    TrayService.start(
+        event_loop,
+        [
+            (lambda: "Open window", open_window),
+            (lambda: "Resume syncing" if paused.is_set() else "Pause syncing", toggle_pause),
+            (lambda: "Sync all now", sync_all),
+            (lambda: "Quit", quitting.set),
+        ],
+    )
+
     config_mtime = os.path.getmtime(CONFIG_FILE)
     jobs = apply_config([])
 
     try:
-        while True:
-            schedule.run_pending()
+        while not quitting.is_set():
+            # paused: no timer and no reload (it would sync new folders), resuming catches up;
+            # an explicit sync request (window, "Sync all now") still runs
+            if not paused.is_set():
+                schedule.run_pending()
 
-            # config.yaml edited (by hand or by the window): reload it
-            try:
-                mtime = os.path.getmtime(CONFIG_FILE)
-            except FileNotFoundError:  # an editor is replacing it
-                mtime = config_mtime
-            if mtime != config_mtime:
-                config_mtime = mtime
+                # config.yaml edited (by hand or by the window): reload it
                 try:
-                    jobs = apply_config(jobs)
-                    logger.info("config.yaml reloaded")
-                except Exception:
-                    logger.error(
-                        f"Invalid config.yaml, previous config kept: {traceback.format_exc()}"
-                    )
+                    mtime = os.path.getmtime(CONFIG_FILE)
+                except FileNotFoundError:  # an editor is replacing it
+                    mtime = config_mtime
+                if mtime != config_mtime:
+                    config_mtime = mtime
+                    try:
+                        jobs = apply_config(jobs)
+                        logger.info("config.yaml reloaded")
+                    except Exception:
+                        logger.error(
+                            f"Invalid config.yaml, previous config kept: {traceback.format_exc()}"
+                        )
 
             for name in StateService.pop_sync_requests():
                 folder = next((f for f, _ in jobs if f.name == name), None)
@@ -156,9 +193,10 @@ def main():
 
             sleep(1)
     except KeyboardInterrupt:
-        logger.info("Shutting down...")
-        event_loop.call_soon_threadsafe(event_loop.stop)
-
+        pass
+    logger.info("Shutting down...")
+    TrayService.stop()
+    event_loop.call_soon_threadsafe(event_loop.stop)
 
 if __name__ == "__main__":
     main()

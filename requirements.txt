@@ -25,3 +25,6 @@ urllib3==2.5.0
 schedule==1.2.2
 pathspec==0.12.1
 GitPython==3.1.43
+dbus-fast==5.2.0; sys_platform == "linux"
+pillow==13.0.0
+pystray==0.19.5; sys_platform == "win32"
