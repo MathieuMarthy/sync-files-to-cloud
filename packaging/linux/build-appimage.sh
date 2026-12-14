@@ -9,7 +9,7 @@ SUDO=$([ "$(id -u)" = 0 ] || echo sudo)
 $SUDO apt-get update
 $SUDO apt-get install -y --no-install-recommends \
     python3-venv libpython3-dev python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 adwaita-icon-theme \
-    libglib2.0-bin binutils file desktop-file-utils curl ca-certificates
+    librsvg2-common libglib2.0-bin binutils file desktop-file-utils curl ca-certificates
 
 python3 -m venv --system-site-packages build/venv  # PyGObject comes from apt
 build/venv/bin/pip install -r requirements.txt pyinstaller
