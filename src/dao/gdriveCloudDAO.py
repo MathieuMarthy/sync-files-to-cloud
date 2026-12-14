@@ -272,6 +272,22 @@ class GDriveCloudDAO(CloudDAO):
                 "Don't have access to internet or the cloud provider api is down"
             )
 
+    def file_hash(self, remote_folder: str, file: str) -> str | None:
+        try:
+            file_id = self._find_path_id(f"{remote_folder.strip('/')}/{file}")
+            if file_id is None:
+                return None
+            return (
+                self.gdrive_service.files()
+                .get(fileId=file_id, fields="md5Checksum")
+                .execute()
+                .get("md5Checksum", "")
+            )
+        except ServerNotFoundError:
+            raise NoInternet(
+                "Don't have access to internet or the cloud provider api is down"
+            )
+
     def delete_files(self, remote_folder: str, files: list[str]):
         try:
             for rel_path in files:

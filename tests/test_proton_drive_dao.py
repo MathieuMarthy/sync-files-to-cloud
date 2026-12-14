@@ -423,3 +423,13 @@ def test_delete_files_cli_trashes(proton_dao):
     assert mock_run.call_args[0][0] == [
         "proton-drive", "filesystem", "trash", "/my-files/backup/sub/a.txt"
     ]
+
+
+def test_file_hash_cli(proton_dao):
+    found = MagicMock(returncode=0, stdout=json.dumps(_node("shared.zip", "file", "sha_zip")))
+    with patch("subprocess.run", return_value=found) as mock_run:
+        assert proton_dao.file_hash("backup", "shared.zip") == "sha_zip"
+    assert mock_run.call_args[0][0][-1] == "/my-files/backup/shared.zip"
+
+    with patch("subprocess.run", return_value=MagicMock(returncode=1, stdout="")):
+        assert proton_dao.file_hash("backup", "shared.zip") is None

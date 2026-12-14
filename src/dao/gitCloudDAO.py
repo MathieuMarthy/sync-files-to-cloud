@@ -314,6 +314,10 @@ class GitCloudDAO(CloudDAO):
             if file.is_file() and ".git" not in file.relative_to(self.local_repo_path).parts
         }
 
+    def file_hash(self, remote_folder: str, file: str) -> str | None:
+        path = self._remote_folder_path(remote_folder) / file
+        return utils.calculate_md5(path) if path.is_file() else None
+
     def delete_files(self, remote_folder: str, files: list[str]):
         folder = self._remote_folder_path(remote_folder)
         for rel_path in files:

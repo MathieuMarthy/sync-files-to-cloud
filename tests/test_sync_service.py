@@ -373,13 +373,17 @@ class FolderCloud:
         if self.upload_error:
             raise self.upload_error
         for file in files:
-            target = self.root / file.relative_to(local_base_path)
+            target = self.root / (file.relative_to(local_base_path) if local_base_path else file.name)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(file.read_bytes())
 
     def delete_files(self, remote_folder, files):
         for rel in files:
             (self.root / rel).unlink()
+
+    def file_hash(self, remote_folder, file):
+        path = self.root / file
+        return utils.calculate_md5(path) if path.exists() else None
 
 
 @pytest.fixture
@@ -500,3 +504,107 @@ def test_two_way_skips_download_if_local_changed_meanwhile(two_way):
     cloud.download_files = download_while_user_edits
     run()
     assert (local / "a.txt").read_text() == "edited meanwhile"
+
+
+@pytest.fixture
+def zip_machines(make_folder, tmp_path, monkeypatch):
+    """Two machines sharing one cloud zip: returns (local A, local B, cloud, sync(machine))."""
+    cloud = FolderCloud(tmp_path / "cloud")
+    machines = {}
+    for name in ["A", "B"]:
+        (tmp_path / name).mkdir()
+        machines[name] = make_folder(
+            name="shared", local_path=str(tmp_path / name), compress=True,
+            two_way=True, temp_dir=str(tmp_path),
+        )
+
+    def sync(name):
+        # each machine has its own manifest folder
+        monkeypatch.setattr("src.services.SyncService.MANIFEST_DIR", str(tmp_path / f"manifests_{name}"))
+        with patch("src.services.SyncService.get_clouddao_from_cloud_enum", return_value=cloud):
+            SyncService(machines[name]).sync_folder()
+
+    return tmp_path / "A", tmp_path / "B", cloud, sync
+
+
+def _zip_tree(cloud) -> dict:
+    with zipfile.ZipFile(cloud.root / "shared.zip") as zf:
+        return {n: zf.read(n).decode() for n in zf.namelist() if not n.endswith("/")}
+
+
+def test_two_way_zip_merges_machines(zip_machines):
+    A, B, cloud, sync = zip_machines
+    (A / "a.txt").write_text("a")
+    (A / "sub").mkdir()
+    (A / "sub" / "b.txt").write_text("b")
+    sync("A")
+    assert _zip_tree(cloud) == {"a.txt": "a", "sub/b.txt": "b"}
+
+    (B / "c.txt").write_text("c")
+    sync("B")  # first sync of B: merges its file with the zip
+    assert _tree(B) == {"a.txt": "a", "sub/b.txt": "b", "c.txt": "c"}
+    assert _zip_tree(cloud) == _tree(B)
+
+    (A / "a.txt").write_text("a2")
+    sync("A")  # A merges c.txt and sends its change
+    (B / "sub" / "b.txt").unlink()
+    sync("B")
+    sync("A")
+    assert _tree(A) == _tree(B) == _zip_tree(cloud) == {"a.txt": "a2", "c.txt": "c"}
+
+
+def test_two_way_zip_unchanged_cloud_is_not_downloaded(zip_machines):
+    A, B, cloud, sync = zip_machines
+    (A / "a.txt").write_text("a")
+    sync("A")
+
+    cloud.download_files = MagicMock(side_effect=AssertionError("no download expected"))
+    sync("A")  # nothing changed
+    (A / "a.txt").write_text("a2")
+    sync("A")  # only a local change
+    assert _zip_tree(cloud) == {"a.txt": "a2"}
+
+
+def test_two_way_zip_conflict_keeps_both(zip_machines):
+    A, B, cloud, sync = zip_machines
+    (A / "c.txt").write_text("c")
+    sync("A")
+    sync("B")
+
+    (A / "c.txt").write_text("by A")
+    sync("A")
+    (B / "c.txt").write_text("by B")
+    sync("B")
+
+    tree = _tree(B)
+    copy = next(name for name in tree if name.startswith("c (conflict "))
+    assert tree["c.txt"] == "by B" and tree[copy] == "by A"
+    assert _zip_tree(cloud) == tree
+
+
+def test_two_way_zip_postponed_if_cloud_changed_meanwhile(zip_machines):
+    A, B, cloud, sync = zip_machines
+    (A / "a.txt").write_text("a")
+    sync("A")
+    sync("B")
+
+    (A / "a.txt").write_text("by A")
+    hashes = iter([cloud.file_hash("", "shared.zip"), "changed by another machine"])
+    cloud.file_hash = lambda *args: next(hashes)
+    cloud.upload_files = MagicMock()
+    sync("A")
+    cloud.upload_files.assert_not_called()
+
+    del cloud.file_hash, cloud.upload_files  # back to the class methods
+    sync("A")  # retried on the next pass
+    assert _zip_tree(cloud) == {"a.txt": "by A"}
+
+
+def test_two_way_zip_empty_local_does_not_empty_cloud(zip_machines):
+    A, B, cloud, sync = zip_machines
+    (A / "a.txt").write_text("a")
+    sync("A")
+
+    (A / "a.txt").unlink()  # e.g. unmounted disk
+    sync("A")
+    assert _zip_tree(cloud) == {"a.txt": "a"}

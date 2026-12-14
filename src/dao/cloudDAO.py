@@ -28,6 +28,10 @@ class CloudDAO(ABC):
         """
         pass
 
+    def file_hash(self, remote_folder: str, file: str) -> str | None:
+        """Hash of one remote file (path relative to `remote_folder`), None if it does not exist."""
+        pass
+
     def delete_files(self, remote_folder: str, files: list[str]):
         """Deletes `files` (POSIX paths relative to `remote_folder`), to the trash when there is one."""
         pass

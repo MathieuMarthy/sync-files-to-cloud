@@ -277,3 +277,10 @@ def test_delete_files_trashes(gdrive_dao):
     gdrive_dao.gdrive_service.files().update.assert_called_once_with(
         fileId="file_id", body={"trashed": True}
     )
+
+
+def test_file_hash(gdrive_dao):
+    gdrive_dao.gdrive_service.files().get().execute.return_value = {"md5Checksum": "md5zip"}
+    with patch.object(gdrive_dao, "_find_path_id", side_effect=["file_id", None]):
+        assert gdrive_dao.file_hash("/backup", "a.zip") == "md5zip"
+        assert gdrive_dao.file_hash("/backup", "b.zip") is None

@@ -92,7 +92,5 @@ class FolderParameter:
         # field: two_way
         if not isinstance(self.two_way, bool):
             raise ConfigInvalidValueException("two_way must be true or false")
-        if self.two_way and (self.compress or not isinstance(self.local_path, str)):
-            raise ConfigInvalidValueException(
-                "two_way needs compress: false and a single local_path folder"
-            )
+        if self.two_way and not isinstance(self.local_path, str):
+            raise ConfigInvalidValueException("two_way needs a single local_path folder")

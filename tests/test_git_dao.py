@@ -278,3 +278,13 @@ def test_delete_files_commits_removal(git_dao, tmp_path):
     git_dao.repo.git.add.assert_called_once_with("backups")
     git_dao.repo.git.commit.assert_called_once()
     git_dao.repo.git.push.assert_called_once()
+
+
+def test_file_hash(git_dao, tmp_path):
+    git_dao.repo = MagicMock()
+    git_dao.local_repo_path = tmp_path / "repo"
+    (git_dao.local_repo_path / "backups").mkdir(parents=True)
+    (git_dao.local_repo_path / "backups" / "a.zip").write_text("a")
+
+    assert git_dao.file_hash("backups", "a.zip") == "0cc175b9c0f1b6a831c399e269772661"
+    assert git_dao.file_hash("backups", "b.zip") is None

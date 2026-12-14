@@ -93,10 +93,98 @@ class SyncService:
         if root.is_file():
             logger.error(f"'{self.folder.name}': two_way needs a folder, not a file")
             return
-        algorithm = dao.hash_algorithm
-        remote_path = self.folder.remote_path
+        if self.folder.compress:
+            self._sync_two_way_zip(dao, root)
+            return
 
         base = self._read_manifest()
+        new_base = dict(base)
+        try:
+            self._merge(dao, root, base, new_base)
+        except NoInternet as e:
+            logger.error(f"failed to sync with the cloud, error: {str(e)}")
+        finally:
+            # only what was applied is recorded, the rest is retried next time
+            self._write_manifest(new_base)
+
+    def _sync_two_way_zip(self, dao, root: Path):
+        """The cloud holds one zip: it is extracted, merged like a folder, and sent back if the merge changed it.
+
+        The manifest is only written once the zip is in the cloud: changes already applied
+        locally are found again by the next merge, nothing is lost.
+        """
+        zip_name = f"{self.folder.name}.zip"
+        remote_hash = dao.file_hash(self.folder.remote_path, zip_name)
+        base = self._read_manifest()
+
+        if remote_hash is not None and remote_hash == self._read_manifest("zip_hash"):
+            # the zip did not change since the last sync: no download, the local changes win
+            files = self._get_files()
+            if base and not files:
+                logger.error(
+                    f"'{self.folder.name}': the local folder is empty, sync stopped so the cloud zip is not emptied"
+                )
+                return
+            local = self._build_manifest(
+                {file.relative_to(root).as_posix(): file for file in files}, base
+            )
+            if {k: v["md5"] for k, v in local.items()} == {
+                k: v.get("md5") for k, v in base.items()
+            }:
+                logger.info(f"No changes for folder: '{self.folder.name}'")
+                return
+            zip_path = self._compress_files(files)
+            try:
+                self._upload_zip(dao, zip_path, remote_hash, local)
+            finally:
+                os.remove(zip_path)
+            return
+
+        staging = Path(tempfile.mkdtemp(dir=self.folder.temp_dir))
+        try:
+            content = staging / "content"
+            content.mkdir()
+            if remote_hash is not None:
+                dao.download_files(self.folder.remote_path, [zip_name], staging)
+                with zipfile.ZipFile(staging / zip_name) as zf:
+                    zf.extractall(content)  # drops absolute and ".." paths
+                (staging / zip_name).unlink()
+
+            cloud = _FolderCloud(content)
+            new_base = dict(base)
+            if not self._merge(cloud, root, base, new_base):
+                return
+            if cloud.changed:
+                zip_path = shutil.make_archive(str(staging / self.folder.name), "zip", content)
+                self._upload_zip(dao, zip_path, remote_hash, new_base)
+            else:
+                self._write_manifest(new_base, remote_hash)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+    def _upload_zip(self, dao, zip_path: str, expected_hash: str | None, new_base: dict):
+        zip_name = f"{self.folder.name}.zip"
+        # another machine sent its zip meanwhile: merge it next time rather than overwrite it
+        if dao.file_hash(self.folder.remote_path, zip_name) != expected_hash:
+            logger.warning(
+                f"'{self.folder.name}': the zip changed in the cloud during the sync, upload postponed"
+            )
+            return
+        try:
+            dao.upload_files(self.folder.remote_path, [Path(zip_path)])
+        except NoInternet as e:
+            logger.error(f"failed to upload files to the cloud, error: {str(e)}")
+            return
+        self._write_manifest(new_base, dao.file_hash(self.folder.remote_path, zip_name))
+        logger.info(f"Sync zip for folder: '{self.folder.name}'")
+
+    def _merge(self, dao, root: Path, base: dict, new_base: dict) -> bool:
+        """Three-way merge of the local folder and `dao`, applied on both sides.
+
+        Records in `new_base` each file once it is in sync. False if stopped before any change.
+        """
+        algorithm = dao.hash_algorithm
+        remote_path = self.folder.remote_path
         local = self._build_manifest(
             {file.relative_to(root).as_posix(): file for file in self._get_files()},
             base,
@@ -117,10 +205,9 @@ class SyncService:
             logger.error(
                 f"'{self.folder.name}': the {side} is empty, sync stopped so the other side is not deleted"
             )
-            return
+            return False
 
         downloads, conflicts, uploads, local_deletes, remote_deletes = [], [], [], [], []
-        new_base = dict(base)
         for rel in local.keys() | remote.keys() | base.keys():
             l = local[rel][algorithm] if rel in local else None
             r = remote.get(rel)
@@ -146,33 +233,28 @@ class SyncService:
             f"{len(local_deletes) + len(remote_deletes)} to delete, {len(conflicts)} conflict(s)"
         )
 
-        try:
-            if downloads or conflicts:
-                self._download_two_way(
-                    dao, downloads, conflicts, root, local, new_base, algorithm
-                )
-                uploads += conflicts  # the local version wins the name
+        if downloads or conflicts:
+            self._download_two_way(
+                dao, downloads, conflicts, root, local, new_base, algorithm
+            )
+            uploads += conflicts  # the local version wins the name
 
-            for rel in local_deletes:
-                if self._unchanged(root / rel, local[rel]):
-                    (root / rel).unlink()
-                    new_base.pop(rel, None)
-                    logger.debug(f"'{rel}' deleted in the cloud, deleted locally")
+        for rel in local_deletes:
+            if self._unchanged(root / rel, local[rel]):
+                (root / rel).unlink()
+                new_base.pop(rel, None)
+                logger.debug(f"'{rel}' deleted in the cloud, deleted locally")
 
-            if uploads:
-                dao.upload_files(remote_path, [root / rel for rel in uploads], root)
-                for rel in uploads:
-                    new_base[rel] = local[rel]
+        if uploads:
+            dao.upload_files(remote_path, [root / rel for rel in uploads], root)
+            for rel in uploads:
+                new_base[rel] = local[rel]
 
-            if remote_deletes:
-                dao.delete_files(remote_path, remote_deletes)
-                for rel in remote_deletes:
-                    new_base.pop(rel, None)
-        except NoInternet as e:
-            logger.error(f"failed to sync with the cloud, error: {str(e)}")
-        finally:
-            # only what was applied is recorded, the rest is retried next time
-            self._write_manifest(new_base)
+        if remote_deletes:
+            dao.delete_files(remote_path, remote_deletes)
+            for rel in remote_deletes:
+                new_base.pop(rel, None)
+        return True
 
     def _download_two_way(
         self, dao, downloads, conflicts, root: Path, local: dict, new_base: dict, algorithm
@@ -234,25 +316,32 @@ class SyncService:
             target["two_way"] = True
         return target
 
-    def _read_manifest(self) -> dict:
-        """Returns {path: {size, mtime_ns, md5}} of the last successful upload, {} if none."""
+    def _read_manifest(self, key: str = "files"):
+        """`files`: {path: {size, mtime_ns, md5}} of the last successful upload, {} if none.
+
+        `zip_hash`: hash of the cloud zip after the last two-way sync, None if none.
+        """
+        default = {} if key == "files" else None
         try:
             with open(self._manifest_path(), "r", encoding="utf-8") as f:
                 data = json.load(f)
             if data["target"] != self._manifest_target():
-                return {}
-            return data["files"]
+                return default
+            return data.get(key, default)
         except FileNotFoundError:
-            return {}
+            return default
         except (json.JSONDecodeError, KeyError, TypeError) as e:
             logger.warning(f"Invalid manifest '{self._manifest_path()}', ignored: {e}")
-            return {}
+            return default
 
-    def _write_manifest(self, files: dict):
+    def _write_manifest(self, files: dict, zip_hash: str | None = None):
         os.makedirs(MANIFEST_DIR, exist_ok=True)
         tmp_path = self._manifest_path() + ".tmp"
+        data = {"target": self._manifest_target(), "files": files}
+        if zip_hash is not None:
+            data["zip_hash"] = zip_hash
         with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump({"target": self._manifest_target(), "files": files}, f)
+            json.dump(data, f)
         # atomic: a crash never leaves a half-written manifest
         os.replace(tmp_path, self._manifest_path())
 
@@ -372,3 +461,38 @@ class SyncService:
                         zf.write(file, arcname)
                 else:
                     zf.write(file, str(Path(file).relative_to(self.folder.local_path)))
+
+
+class _FolderCloud:
+    """An extracted zip seen as a cloud, so the two-way merge works on it unchanged."""
+
+    hash_algorithm = "md5"
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.changed = False  # the merge wrote to it: the zip must be sent again
+
+    def list_files(self, remote_folder: str) -> dict[str, str]:
+        return {
+            file.relative_to(self.root).as_posix(): utils.calculate_md5(file)
+            for file in self.root.rglob("*")
+            if file.is_file()
+        }
+
+    def download_files(self, remote_folder: str, files: list[str], local_base_path: Path):
+        for rel in files:
+            target = local_base_path / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(self.root / rel, target)
+
+    def upload_files(self, remote_folder: str, files: list[Path], local_base_path: Path = None):
+        for file in files:
+            target = self.root / file.relative_to(local_base_path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(file, target)
+        self.changed = True
+
+    def delete_files(self, remote_folder: str, files: list[str]):
+        for rel in files:
+            (self.root / rel).unlink()
+        self.changed = True

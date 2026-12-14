@@ -633,6 +633,32 @@ class ProtonDriveCloudDAO(CloudDAO):
                     files[path] = revision.get("claimedDigests", {}).get("sha1") or ""
         return files
 
+    def file_hash(self, remote_folder: str, file: str) -> str | None:
+        root = self._normalize_remote_path(remote_folder).rstrip("/")
+        if self.backend == "rclone":
+            res = subprocess.run(
+                [
+                    self.rclone_path,
+                    "lsjson",
+                    "--hash",
+                    "--hash-type",
+                    "sha1",
+                    f"{self.rclone_remote}:{root.lstrip('/')}/{file}",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            items = json.loads(res.stdout) if res.returncode == 0 else []
+            if not items:
+                return None
+            return (items[0].get("Hashes") or {}).get("sha1", "")
+
+        node = self._cli_info(f"{root}/{file}")
+        if node is None:
+            return None
+        return ((node.get("activeRevision") or {}).get("claimedDigests") or {}).get("sha1") or ""
+
     def delete_files(self, remote_folder: str, files: list[str]):
         root = self._normalize_remote_path(remote_folder).rstrip("/")
         for rel_path in files:
