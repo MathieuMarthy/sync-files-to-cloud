@@ -15,6 +15,7 @@ from src.dao.protonDriveCloudDAO import (
 from src.exceptions.DaoException import (
     AuthentificationRequiredException,
     DaoConnectionException,
+    DaoException,
     NoInternet,
 )
 
@@ -257,9 +258,40 @@ def test_ensure_folder_exists_creates_missing_folders(proton_dao):
         assert "/my-files/new_dir" in proton_dao._folder_cache
 
 
-def test_download_files_not_implemented(proton_dao):
-    with pytest.raises(NotImplementedError):
-        proton_dao.download_files()
+def test_download_files_cli(proton_dao, tmp_path):
+    with patch("subprocess.run", return_value=MagicMock(returncode=0)) as mock_run:
+        proton_dao.download_files("/backup", ["sub/a.txt"], tmp_path)
+
+    assert mock_run.call_args[0][0] == [
+        "proton-drive",
+        "filesystem",
+        "download",
+        "-f",
+        "remove",
+        "/my-files/backup/sub/a.txt",
+        str(tmp_path / "sub"),
+    ]
+    assert (tmp_path / "sub").is_dir()
+
+
+def test_download_files_rclone(proton_dao, tmp_path):
+    proton_dao.backend = "rclone"
+    with patch("subprocess.run", return_value=MagicMock(returncode=0)) as mock_run:
+        proton_dao.download_files("backup", ["a.txt"], tmp_path)
+
+    assert mock_run.call_args[0][0] == [
+        "rclone",
+        "copyto",
+        "protondrive:backup/a.txt",
+        str(tmp_path / "a.txt"),
+    ]
+
+
+def test_download_files_not_found_raises(proton_dao, tmp_path):
+    res = MagicMock(returncode=1, stderr="", stdout="Node not found: backup")
+    with patch("subprocess.run", return_value=res):
+        with pytest.raises(DaoException):
+            proton_dao.download_files("/backup", ["a.txt"], tmp_path)
 
 
 

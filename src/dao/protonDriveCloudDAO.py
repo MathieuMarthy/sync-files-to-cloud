@@ -13,6 +13,7 @@ from src.dao.cloudDAO import CloudDAO
 from src.exceptions.DaoException import (
     AuthentificationRequiredException,
     DaoConnectionException,
+    DaoException,
     NoInternet,
 )
 
@@ -575,5 +576,51 @@ class ProtonDriveCloudDAO(CloudDAO):
                     f"ProtonDrive (rclone): Upload error for '{file_path.name}': {err_output}"
                 )
 
-    def download_files(self):
-        raise NotImplementedError("ProtonDrive download_files is not implemented.")
+    def download_files(
+        self, remote_folder: str, files: list[str], local_base_path: Path
+    ):
+        normalized_remote = self._normalize_remote_path(remote_folder).rstrip("/")
+        for rel_path in files:
+            remote_path = f"{normalized_remote}/{rel_path}"
+            target = local_base_path / rel_path
+            os.makedirs(target.parent, exist_ok=True)
+
+            if self.backend == "rclone":
+                cmd = [
+                    self.rclone_path,
+                    "copyto",
+                    f"{self.rclone_remote}:{remote_path.lstrip('/')}",
+                    str(target),
+                ]
+            else:
+                # the CLI downloads into a folder, "remove" overwrites the local copy
+                cmd = [
+                    self.cli_path,
+                    "filesystem",
+                    "download",
+                    "-f",
+                    "remove",
+                    remote_path,
+                    str(target.parent),
+                ]
+
+            res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            if res.returncode != 0:
+                err_output = (res.stderr or res.stdout or "").strip()
+                if any(
+                    k in err_output.lower()
+                    for k in [
+                        "could not resolve",
+                        "connection refused",
+                        "network is unreachable",
+                        "dial tcp",
+                        "timed out",
+                    ]
+                ):
+                    raise NoInternet(
+                        f"ProtonDrive: Network error downloading '{rel_path}': {err_output}"
+                    )
+                raise DaoException(
+                    f"ProtonDrive: Failed to download '{remote_path}': {err_output}"
+                )
+            logger.debug(f"ProtonDrive: downloaded '{remote_path}' -> '{target}'")

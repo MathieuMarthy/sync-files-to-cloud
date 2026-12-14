@@ -13,6 +13,7 @@ from src import utils
 from src.dao.cloudDAO import CloudDAO
 from src.exceptions.DaoException import (
     AuthentificationRequiredException,
+    DaoException,
     NoCredentialFileException,
     NoInternet,
 )
@@ -208,8 +209,38 @@ class GDriveCloudDAO(CloudDAO):
         self._folder_cache[folder_path] = parent_id
         return parent_id
 
-    def download_files(self):
-        raise NotImplemented()
+    def download_files(
+        self, remote_folder: str, files: list[str], local_base_path: Path
+    ):
+        try:
+            for rel_path in files:
+                file_id = self._find_path_id(f"{remote_folder.strip('/')}/{rel_path}")
+                if file_id is None:
+                    raise DaoException(
+                        f"GDrive: '{rel_path}' not found in '{remote_folder}'"
+                    )
+                target = local_base_path / rel_path
+                os.makedirs(target.parent, exist_ok=True)
+                request = self.gdrive_service.files().get_media(fileId=file_id)
+                with open(target, "wb") as fh:
+                    downloader = googleapiclient.http.MediaIoBaseDownload(fh, request)
+                    done = False
+                    while not done:
+                        _, done = downloader.next_chunk()
+                logger.debug(f"GDrive: downloaded '{rel_path}' -> '{target}'")
+        except ServerNotFoundError:
+            raise NoInternet(
+                "Don't have access to internet or the cloud provider api is down"
+            )
+
+    def _find_path_id(self, path: str) -> str | None:
+        """Walks a path like "backup/photos/a.jpg" from the root, without creating anything."""
+        node_id = "root"
+        for name in [p for p in path.split("/") if p]:
+            node_id = self._find_existing_file(name.replace("'", "\\'"), node_id)
+            if node_id is None:
+                return None
+        return node_id
 
     def init_connection(self, can_open_connection_page: bool = False, folder=None):
         # code adapted from https://developers.google.com/workspace/drive/api/quickstart/python

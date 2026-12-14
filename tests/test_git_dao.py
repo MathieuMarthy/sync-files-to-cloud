@@ -11,6 +11,7 @@ from src.dao.gitCloudDAO import GitCloudDAO
 from src.exceptions.DaoException import (
     AuthentificationRequiredException,
     DaoConnectionException,
+    DaoException,
     NoCredentialFileException,
     NoInternet,
 )
@@ -234,6 +235,19 @@ def test_upload_files_skips_identical_md5(git_dao, tmp_path):
         mock_copy.assert_not_called()
 
 
-def test_download_files_not_implemented(git_dao):
-    with pytest.raises(NotImplementedError):
-        git_dao.download_files()
+def test_download_files_copies_from_cached_repo(git_dao, tmp_path):
+    git_dao.repo = MagicMock()
+    git_dao.local_repo_path = tmp_path / "repo"
+    (git_dao.local_repo_path / "backups" / "sub").mkdir(parents=True)
+    (git_dao.local_repo_path / "backups" / "sub" / "a.txt").write_text("remote")
+
+    git_dao.download_files("/backups", ["sub/a.txt"], tmp_path / "staging")
+
+    assert (tmp_path / "staging" / "sub" / "a.txt").read_text() == "remote"
+
+
+def test_download_files_missing_raises(git_dao, tmp_path):
+    git_dao.repo = MagicMock()
+    git_dao.local_repo_path = tmp_path / "repo"
+    with pytest.raises(DaoException):
+        git_dao.download_files("backups", ["nope.txt"], tmp_path)

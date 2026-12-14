@@ -14,6 +14,7 @@ from src.dao.cloudDAO import CloudDAO
 from src.exceptions.DaoException import (
     AuthentificationRequiredException,
     DaoConnectionException,
+    DaoException,
     NoCredentialFileException,
     NoInternet,
 )
@@ -294,5 +295,21 @@ class GitCloudDAO(CloudDAO):
                 raise NoInternet(f"Failed to push to remote server: {err_str}")
             raise DaoConnectionException(f"Git push failed: {err_str}")
 
-    def download_files(self):
-        raise NotImplementedError()
+    def download_files(
+        self, remote_folder: str, files: list[str], local_base_path: Path
+    ):
+        if not self.repo or not self.local_repo_path:
+            raise DaoConnectionException(
+                "Git: connection not initialized. Call init_connection() first."
+            )
+
+        # init_connection already reset the cached clone to the remote branch
+        source_folder = self.local_repo_path / remote_folder.strip("/")
+        for rel_path in files:
+            source = source_folder / rel_path
+            if not source.is_file():
+                raise DaoException(f"Git: '{rel_path}' not found in '{remote_folder}'")
+            target = local_base_path / rel_path
+            os.makedirs(target.parent, exist_ok=True)
+            shutil.copy2(source, target)
+            logger.debug(f"Git: downloaded '{rel_path}' -> '{target}'")

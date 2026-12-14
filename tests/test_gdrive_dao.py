@@ -8,6 +8,7 @@ from httplib2 import ServerNotFoundError
 from src.dao.gdriveCloudDAO import GDriveCloudDAO
 from src.exceptions.DaoException import (
     AuthentificationRequiredException,
+    DaoException,
     NoCredentialFileException,
     NoInternet,
 )
@@ -204,3 +205,35 @@ def test_upload_files_network_error(gdrive_dao, tmp_path):
     ):
         with pytest.raises(NoInternet):
             gdrive_dao.upload_files("/remote", [test_file])
+
+
+def test_find_path_id_walks_without_creating(gdrive_dao):
+    with patch.object(
+        gdrive_dao, "_find_existing_file", side_effect=["folder_id", "file_id"]
+    ) as mock_find:
+        assert gdrive_dao._find_path_id("/backup/it's.txt") == "file_id"
+    mock_find.assert_any_call("backup", "root")
+    mock_find.assert_any_call("it\\'s.txt", "folder_id")
+    gdrive_dao.gdrive_service.files().create.assert_not_called()
+
+
+def test_download_files_writes_file(gdrive_dao, tmp_path):
+    def fake_downloader(fh, request):
+        fh.write(b"remote")
+        downloader = MagicMock()
+        downloader.next_chunk.return_value = (None, True)
+        return downloader
+
+    with patch.object(gdrive_dao, "_find_path_id", return_value="file_id"), patch(
+        "googleapiclient.http.MediaIoBaseDownload", side_effect=fake_downloader
+    ):
+        gdrive_dao.download_files("/backup", ["sub/a.txt"], tmp_path)
+
+    gdrive_dao.gdrive_service.files().get_media.assert_called_with(fileId="file_id")
+    assert (tmp_path / "sub" / "a.txt").read_bytes() == b"remote"
+
+
+def test_download_files_missing_raises(gdrive_dao, tmp_path):
+    with patch.object(gdrive_dao, "_find_path_id", return_value=None):
+        with pytest.raises(DaoException):
+            gdrive_dao.download_files("/backup", ["a.txt"], tmp_path)
