@@ -13,7 +13,9 @@ CONFIG_FILE = utils.path("config.yaml")
 
 def _read() -> dict:
     with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
+        config = yaml.safe_load(f) or {}
+    config["sync"] = config.get("sync") or []  # missing or empty section: no folders
+    return config
 
 
 def _write(config: dict):
@@ -48,7 +50,5 @@ def save_folder(old_name: str | None, entry: dict):
 
 def delete_folder(name: str):
     config = _read()
-    if len(config["sync"]) == 1:
-        raise ConfigInvalidValueException("config.yaml needs at least one folder")
     config["sync"] = [f for f in config["sync"] if f["name"] != name]
     _write(config)

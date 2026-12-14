@@ -62,14 +62,10 @@ class FoldersConfig:
         with open(absolute_path, "r", encoding="utf-8") as config_file:
             config = yaml.safe_load(config_file)
 
-        # verify if 'sync' section exists
-        if "sync" not in config:
-            raise ConfigException("'sync' section missing in config.yaml")
-
-        sync_folders = config["sync"]
-        # verify if 'sync' section is a non-empty list
-        if not isinstance(sync_folders, list) or not sync_folders:
-            raise ConfigException("'sync' section must be a non-empty list")
+        # a missing or empty 'sync' section means no folders
+        sync_folders = (config or {}).get("sync") or []
+        if not isinstance(sync_folders, list):
+            raise ConfigException("'sync' section must be a list")
 
         # parse sync parameters
         self.folders_parameters = []

@@ -1,6 +1,8 @@
 import pytest
 import yaml
 
+import config
+from config import FoldersConfig
 from src.exceptions.ConfigException import ConfigException
 from src.services import ConfigService
 
@@ -23,6 +25,7 @@ def config_file(tmp_path, monkeypatch):
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump({"logging": {"level": "INFO"}, "sync": [_entry("a")]}))
     monkeypatch.setattr(ConfigService, "CONFIG_FILE", str(path))
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))  # FoldersConfig reads the same file
     return path
 
 
@@ -60,7 +63,19 @@ def test_invalid_folder_writes_nothing(config_file, old_name, entry):
     assert config_file.read_text() == before
 
 
-def test_last_folder_cannot_be_deleted(config_file):
-    with pytest.raises(ConfigException):
-        ConfigService.delete_folder("a")
-    assert _names(config_file) == ["a"]
+def test_delete_last_folder_then_add_one(config_file):
+    ConfigService.delete_folder("a")
+    assert _names(config_file) == []
+    assert FoldersConfig().folders_parameters == []
+
+    ConfigService.save_folder(None, _entry("b"))
+    assert _names(config_file) == ["b"]
+
+
+@pytest.mark.parametrize("sync", ["sync: []", "sync:", ""])
+def test_empty_sync_section(config_file, sync):
+    config_file.write_text(f"logging:\n  level: INFO\n{sync}\n")
+    assert FoldersConfig().folders_parameters == []
+
+    ConfigService.save_folder(None, _entry("b"))
+    assert _names(config_file) == ["b"]

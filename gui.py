@@ -193,9 +193,7 @@ class Window(Adw.ApplicationWindow):
         header = Adw.HeaderBar(
             title_widget=Adw.ViewSwitcher(stack=stack, policy=Adw.ViewSwitcherPolicy.WIDE)
         )
-        header.pack_start(
-            _icon_button("list-add-symbolic", "Add a folder", lambda: FolderDialog(None, self._reload).present(self))
-        )
+        header.pack_start(_icon_button("list-add-symbolic", "Add a folder", self._add))
         self.banner = Adw.Banner(title="The scheduler is not running: start main.py to sync")
         view = Adw.ToolbarView(content=stack)
         view.add_top_bar(header)
@@ -205,6 +203,9 @@ class Window(Adw.ApplicationWindow):
 
         self.refresh()
         GLib.timeout_add_seconds(2, self.refresh)
+
+    def _add(self):
+        FolderDialog(None, self._reload).present(self)
 
     def _reload(self):
         self.config_mtime = None
@@ -236,6 +237,11 @@ class Window(Adw.ApplicationWindow):
             folders = FoldersConfig().folders_parameters
         except Exception as e:  # hand-edited config.yaml: show why, keep the window alive
             self.group.add(Adw.ActionRow(title="config.yaml is invalid", subtitle=str(e), use_markup=False))
+            return
+        if not folders:
+            add = Gtk.Button(label="Add a folder", halign=Gtk.Align.CENTER, css_classes=["pill", "suggested-action"])
+            add.connect("clicked", lambda _b: self._add())
+            self.group.add(Adw.StatusPage(icon_name="folder-symbolic", title="No folders yet", child=add))
             return
         for folder in folders:
             row = Adw.ActionRow(title=folder.name, use_markup=False)
