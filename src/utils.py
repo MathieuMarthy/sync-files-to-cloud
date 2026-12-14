@@ -2,12 +2,12 @@ import hashlib
 import os.path
 from pathlib import Path
 
-from config import ROOT_DIR
+from config import DATA_DIR
 
 
 def path(relative_path: str) -> str:
-    """Constructs an absolute path by joining the ROOT_DIR with the given relative path."""
-    return os.path.join(ROOT_DIR, relative_path)
+    """Absolute path of a data file (config, credentials, state...) from its path relative to DATA_DIR."""
+    return os.path.join(DATA_DIR, relative_path)
 
 
 def calculate_md5(file_path: Path) -> str:

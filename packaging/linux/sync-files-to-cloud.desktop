@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Sync files to cloud
+Comment=Back up folders to Google Drive, Proton Drive or Git
+Exec=sync-files-to-cloud
+Icon=sync-files-to-cloud
+Categories=Utility;
+Terminal=false

@@ -5,8 +5,10 @@ import yaml
 from src.exceptions.ConfigException import ConfigException
 from src.models.sync_parameters import FolderParameter
 
-# Define the root directory
+# Code and bundled files (read-only inside the AppImage)
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+# config.yaml, credentials, state, logs: next to the code unless set (the AppImage sets it)
+DATA_DIR = os.environ.get("SYNC_FILES_TO_CLOUD_DIR", ROOT_DIR)
 
 
 class ProjectConfig:
@@ -24,7 +26,7 @@ class ProjectConfig:
         return cls._instance
 
     def _load_config_yaml(self, file_path: str = "config.yaml"):
-        absolute_path = os.path.join(ROOT_DIR, file_path)
+        absolute_path = os.path.join(DATA_DIR, file_path)
 
         # check if config.yaml exists
         if not os.path.exists(absolute_path):
@@ -50,7 +52,7 @@ class FoldersConfig:
 
     def _load_config_yaml(self, file_path: str = "config.yaml"):
         """Load configuration from a YAML file."""
-        absolute_path = os.path.join(ROOT_DIR, file_path)
+        absolute_path = os.path.join(DATA_DIR, file_path)
 
         # check if config.yaml exists
         if not os.path.exists(absolute_path):

@@ -1,0 +1,9 @@
+#!/bin/sh
+# Entry point of the AppImage. The image is read-only: config.yaml, credentials,
+# state and logs live in ~/.config/sync-files-to-cloud (or $SYNC_FILES_TO_CLOUD_DIR).
+HERE="$(dirname "$(readlink -f "$0")")"
+export SYNC_FILES_TO_CLOUD_DIR="${SYNC_FILES_TO_CLOUD_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/sync-files-to-cloud}"
+mkdir -p "$SYNC_FILES_TO_CLOUD_DIR/credentials"
+# first launch: start from the example config
+[ -e "$SYNC_FILES_TO_CLOUD_DIR/config.yaml" ] || cp "$HERE/usr/lib/sync-files-to-cloud/_internal/config.yaml" "$SYNC_FILES_TO_CLOUD_DIR/"
+exec "$HERE/usr/lib/sync-files-to-cloud/sync-files-to-cloud" "$@"

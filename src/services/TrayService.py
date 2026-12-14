@@ -13,11 +13,11 @@ from typing import Callable
 # (label, action): the label is read each time the menu is shown, so it can change
 MenuItems = list[tuple[Callable[[], str], Callable[[], None]]]
 
-from src import utils
+from config import ROOT_DIR
 
 logger = logging.getLogger("sync_files_to_cloud")
 
-ICON_FILE = utils.path("assets/logo.png")
+ICON_FILE = os.path.join(ROOT_DIR, "assets", "logo.png")
 TITLE = "Sync files to cloud"
 WATCHER = "org.kde.StatusNotifierWatcher"
 

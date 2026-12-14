@@ -9,7 +9,7 @@ import traceback
 
 import schedule
 
-from config import ProjectConfig, FoldersConfig
+from config import ROOT_DIR, ProjectConfig, FoldersConfig
 from src import utils
 from src.dao.get_clouddao_from_cloud_enum import get_clouddao_from_cloud_enum
 from src.exceptions.DaoException import AuthentificationRequiredException, NoInternet
@@ -20,12 +20,21 @@ from src.services.SyncService import SyncService
 
 CONFIG_FILE = utils.path("config.yaml")
 
+if getattr(sys, "frozen", False) and sys.platform == "linux":
+    # PyInstaller points LD_LIBRARY_PATH at its bundled libs: the host programs we start
+    # (git, rclone, proton-drive, the browser for a login) must get the original value back
+    original = os.environ.pop("LD_LIBRARY_PATH_ORIG", None)
+    if original is None:
+        os.environ.pop("LD_LIBRARY_PATH", None)
+    else:
+        os.environ["LD_LIBRARY_PATH"] = original
+
 projectConfig = ProjectConfig()
 
 logger = logging.getLogger("sync_files_to_cloud")
 logger.setLevel(projectConfig.log_level)
 
-file_handler = logging.FileHandler(projectConfig.log_file)
+file_handler = logging.FileHandler(utils.path(projectConfig.log_file))
 file_handler.setLevel(projectConfig.log_level)
 file_handler.setFormatter(
     logging.Formatter("%(asctime)s - %(levelname)s - %(message)s")
@@ -91,7 +100,10 @@ def reconnect_and_sync(folder: FolderParameter):
 
 def open_window():
     # the window is its own process: GTK stays out of the scheduler's memory
-    subprocess.Popen([sys.executable, utils.path("gui.py")], cwd=utils.path(""))
+    if getattr(sys, "frozen", False):  # PyInstaller build: one executable, see the end of this file
+        subprocess.Popen([sys.executable, "--gui"])
+    else:
+        subprocess.Popen([sys.executable, os.path.join(ROOT_DIR, "gui.py")], cwd=ROOT_DIR)
 
 
 def apply_config(jobs: list) -> list:
@@ -199,4 +211,9 @@ def main():
     event_loop.call_soon_threadsafe(event_loop.stop)
 
 if __name__ == "__main__":
-    main()
+    if "--gui" in sys.argv:  # the packaged app has no gui.py to run, it runs itself with --gui
+        import gui
+
+        gui.main()
+    else:
+        main()
