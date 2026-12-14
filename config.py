@@ -10,6 +10,21 @@ ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 # config.yaml, credentials, state, logs: next to the code unless set (the AppImage sets it)
 DATA_DIR = os.environ.get("SYNC_FILES_TO_CLOUD_DIR", ROOT_DIR)
 
+DEFAULT_CONFIG = 'logging:\n  level: "INFO"\n  file_path: "app.log"\n\nsync: []\n'
+
+
+def create_config_if_missing(data_dir: str):
+    """First launch: an empty config.yaml (examples are in config.example.yaml)."""
+    try:
+        # "x": never overwrites, even if the scheduler and the window start together
+        with open(os.path.join(data_dir, "config.yaml"), "x", encoding="utf-8") as f:
+            f.write(DEFAULT_CONFIG)
+    except FileExistsError:
+        pass
+
+
+create_config_if_missing(DATA_DIR)
+
 
 class ProjectConfig:
     _instance = None

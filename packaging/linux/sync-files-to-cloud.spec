@@ -11,7 +11,6 @@ a = Analysis(
     pathex=[ROOT],
     datas=[
         (os.path.join(ROOT, "assets", "logo.png"), "assets"),
-        (os.path.join(ROOT, "config.yaml"), "."),  # copied to the data folder on first launch
     ]
     + collect_data_files("desktop_notifier"),
     hooksconfig={

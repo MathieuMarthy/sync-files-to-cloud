@@ -79,3 +79,13 @@ def test_empty_sync_section(config_file, sync):
 
     ConfigService.save_folder(None, _entry("b"))
     assert _names(config_file) == ["b"]
+
+
+def test_first_launch_writes_an_empty_config(tmp_path, monkeypatch):
+    config.create_config_if_missing(str(tmp_path))
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
+    assert FoldersConfig().folders_parameters == []
+
+    (tmp_path / "config.yaml").write_text("sync:\n  - edited\n")
+    config.create_config_if_missing(str(tmp_path))  # never overwrites
+    assert (tmp_path / "config.yaml").read_text() == "sync:\n  - edited\n"

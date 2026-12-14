@@ -40,7 +40,7 @@
 
 Download `Sync_files_to_cloud-x86_64.AppImage` from the releases (added by the `AppImage` workflow to each published release, or built by hand from the Actions tab), make it executable and run it. GTK and Python are inside; it needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40 and later). `git`, `rclone` or `proton-drive` still come from the system.
 
-The AppImage is read-only, so `config.yaml`, `credentials/`, the logs and the state live in `~/.config/sync-files-to-cloud/` (or in `$SYNC_FILES_TO_CLOUD_DIR`). The first launch copies the example `config.yaml` there: edit it, or use the window. `--gui` opens the window only.
+The AppImage is read-only, so `config.yaml`, `credentials/`, the logs and the state live in `~/.config/sync-files-to-cloud/` (or in `$SYNC_FILES_TO_CLOUD_DIR`). The first launch creates an empty `config.yaml` there: add folders from the window, or by hand. `--gui` opens the window only.
 
 To build it locally: `docker run --rm -v "$PWD":/src -w /src ubuntu:24.04 packaging/linux/build-appimage.sh`
 
@@ -101,7 +101,9 @@ pip install -r requirements.txt
 
 ## Configuration
 
-Edit the `config.yaml` file to configure your synchronization settings:
+`config.yaml` is created empty on the first launch. Add folders from the window, or edit it by hand: `config.example.yaml` shows every option with comments.
+
+Updating a clone from before `config.yaml` was moved out of git: set your `config.yaml` aside before `git pull`, then put it back.
 
 ```yaml
 logging:
