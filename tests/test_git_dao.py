@@ -1,12 +1,14 @@
 import io
 import json
 import os
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 from git.exc import GitCommandError
 
+from src.dao import gitCloudDAO
 from src.dao.gitCloudDAO import GitCloudDAO
 from src.exceptions.DaoException import (
     AuthentificationRequiredException,
@@ -20,13 +22,6 @@ from src.exceptions.DaoException import (
 @pytest.fixture
 def git_dao():
     return GitCloudDAO()
-
-
-def test_init_connection_missing_credentials(git_dao):
-    with patch("os.path.exists", return_value=False):
-        with pytest.raises(NoCredentialFileException) as exc_info:
-            git_dao.init_connection()
-        assert "missing credentials file" in str(exc_info.value)
 
 
 def test_init_connection_invalid_json(git_dao):
@@ -48,83 +43,99 @@ def test_init_connection_missing_repo_url(git_dao):
         assert "repository_url' is missing" in str(exc_info.value)
 
 
-def test_init_connection_ssh_key_missing(git_dao):
-    creds_json = json.dumps(
-        {
-            "repository_url": "git@github.com:user/repo.git",
-            "auth_type": "ssh",
-            "ssh_key_path": "/path/to/nonexistent/id_rsa",
-        }
-    )
-
-    def mock_exists(p):
-        if str(p).endswith("id_rsa"):
-            return False
-        return True
-
-    with patch("os.path.exists", side_effect=mock_exists), patch(
-        "builtins.open", return_value=io.StringIO(creds_json)
-    ):
-        with pytest.raises(DaoConnectionException) as exc_info:
-            git_dao.init_connection()
-        assert "SSH key file not found" in str(exc_info.value)
+@pytest.fixture
+def data_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.utils.DATA_DIR", str(tmp_path))
+    (tmp_path / "credentials").mkdir()
+    return tmp_path
 
 
-def test_init_connection_ssh_success(git_dao):
-    creds_json = json.dumps(
-        {
-            "repository_url": "git@github.com:user/repo.git",
-            "auth_type": "ssh",
-            "ssh_key_path": "/path/to/key",
-            "branch": "main",
-        }
-    )
-    with patch("os.path.exists", return_value=True), patch(
-        "builtins.open", return_value=io.StringIO(creds_json)
-    ), patch("pathlib.Path.exists", return_value=False), patch(
-        "src.dao.gitCloudDAO.os.makedirs"
-    ), patch(
-        "git.Repo.clone_from"
-    ) as mock_clone:
-        mock_repo = MagicMock()
-        mock_clone.return_value = mock_repo
-        git_dao.init_connection()
-
-        assert git_dao.repo_url == "git@github.com:user/repo.git"
-        assert "ssh -i \"/path/to/key\"" in git_dao.git_env["GIT_SSH_COMMAND"]
-        mock_clone.assert_called_once()
+def _write_creds(data_dir, creds):
+    (data_dir / "credentials" / "git_credentials.json").write_text(json.dumps(creds))
 
 
+def _init(git_dao, url):
+    folder = MagicMock(repository_url=url, branch="main")
+    with patch("git.Repo.clone_from") as mock_clone:
+        git_dao.init_connection(folder=folder)
+    return mock_clone.call_args
 
-def test_init_connection_token_missing_raises_auth_required(git_dao):
-    creds_json = json.dumps(
-        {
-            "repository_url": "https://github.com/user/repo.git",
-            "auth_type": "token",
-            "token": "",
-        }
-    )
-    with patch("os.path.exists", return_value=True), patch(
-        "builtins.open", return_value=io.StringIO(creds_json)
-    ):
+
+def test_ssh_url_needs_no_credentials_file(git_dao, data_dir):
+    clone_args = _init(git_dao, "git@github.com:user/repo.git")
+
+    assert clone_args[0][0] == "git@github.com:user/repo.git"
+    assert "BatchMode=yes" in git_dao.git_env["GIT_SSH_COMMAND"]
+    assert git_dao.git_env["GIT_TERMINAL_PROMPT"] == "0"
+    assert not git_dao.token_in_url
+
+
+def test_https_url_uses_the_token_of_its_host(git_dao, data_dir):
+    _write_creds(data_dir, {"tokens": {"github.com": "gh_tok", "gitlab.com": "gl_tok"}})
+
+    clone_args = _init(git_dao, "https://gitlab.com/user/repo.git")
+
+    assert clone_args[0][0] == "https://oauth2:gl_tok@gitlab.com/user/repo.git"
+    assert "GIT_SSH_COMMAND" not in git_dao.git_env or "BatchMode" not in git_dao.git_env["GIT_SSH_COMMAND"]
+    assert git_dao.token_in_url
+
+
+def test_old_single_token_serves_every_host(git_dao, data_dir):
+    _write_creds(data_dir, {"auth_type": "token", "username": "me", "token": "old_tok"})
+
+    clone_args = _init(git_dao, "https://gitlab.com/user/repo.git")
+
+    assert clone_args[0][0] == "https://me:old_tok@gitlab.com/user/repo.git"
+
+
+def test_https_without_token_fails_instead_of_prompting(git_dao, data_dir):
+    err = GitCommandError("clone", "fatal: could not read Username for 'https://github.com': terminal prompts disabled")
+    with patch("git.Repo.clone_from", side_effect=err) as mock_clone:
         with pytest.raises(AuthentificationRequiredException):
-            git_dao.init_connection(can_open_connection_page=False)
+            git_dao.init_connection(folder=MagicMock(repository_url="https://github.com/u/r.git", branch="main"))
+    assert mock_clone.call_args[0][0] == "https://github.com/u/r.git"
 
 
-def test_init_connection_token_missing_with_connection_page(git_dao):
-    creds_json = json.dumps(
-        {
-            "repository_url": "https://github.com/user/repo.git",
-            "auth_type": "token",
-            "token": "",
-        }
-    )
-    with patch("os.path.exists", return_value=True), patch(
-        "builtins.open", return_value=io.StringIO(creds_json)
-    ):
-        with pytest.raises(DaoConnectionException) as exc_info:
-            git_dao.init_connection(can_open_connection_page=True)
-        assert "'token' parameter is missing" in str(exc_info.value)
+@pytest.mark.parametrize("configured, expected_env", [
+    ("", {"GIT_AUTHOR_NAME": "Sync Files Bot", "GIT_COMMITTER_EMAIL": "bot@sync-files-to-cloud.local"}),
+    ("set", {}),
+])
+def test_author_comes_from_git_config_bot_only_as_fallback(git_dao, configured, expected_env):
+    git_dao.repo = MagicMock()
+    git_dao.repo.config_reader.return_value.get_value.return_value = configured
+    git_dao.git_env = {}
+
+    git_dao._fill_missing_author()
+
+    for key, value in expected_env.items():
+        assert git_dao.git_env[key] == value
+    if not expected_env:
+        assert git_dao.git_env == {}
+
+
+def test_save_token_keeps_other_hosts_and_is_private(data_dir):
+    _write_creds(data_dir, {"tokens": {"github.com": "gh_tok"}})
+
+    gitCloudDAO.save_token("https://gitlab.com/user/repo.git", "gl_tok")
+
+    creds_file = data_dir / "credentials" / "git_credentials.json"
+    assert json.loads(creds_file.read_text()) == {"tokens": {"github.com": "gh_tok", "gitlab.com": "gl_tok"}}
+    if os.name == "posix":
+        assert creds_file.stat().st_mode & 0o777 == 0o600
+
+
+def test_check_connection_reports_error_without_the_token(data_dir):
+    err = subprocess.CalledProcessError(128, "git", stderr="fatal: Authentication failed for 'https://x:secret@h/r'")
+    with patch("src.dao.gitCloudDAO.subprocess.run", side_effect=err) as mock_run:
+        message = gitCloudDAO.check_connection("https://h/r", "secret")
+
+    assert "secret" not in message and "Authentication failed" in message
+    assert mock_run.call_args[0][0] == ["git", "ls-remote", "--heads", "https://oauth2:secret@h/r"]
+
+
+def test_check_connection_ok(data_dir):
+    with patch("src.dao.gitCloudDAO.subprocess.run"):
+        assert gitCloudDAO.check_connection("git@h:r.git", "") is None
 
 
 def test_get_token_url(git_dao):
@@ -199,8 +210,6 @@ def test_upload_files_with_changes_commits_and_pushes(git_dao, tmp_path):
     git_dao.local_repo_path = tmp_path / "repo"
     git_dao.local_repo_path.mkdir(parents=True, exist_ok=True)
     git_dao.branch = "main"
-    git_dao.author_name = "Test Bot"
-    git_dao.author_email = "bot@test.local"
     git_dao.repo_url = "https://github.com/user/repo.git"
 
     # Non-empty git status (changes detected)
@@ -213,8 +222,6 @@ def test_upload_files_with_changes_commits_and_pushes(git_dao, tmp_path):
 
     git_dao.repo.git.add.assert_called_once()
     git_dao.repo.git.commit.assert_called_once()
-    commit_author = git_dao.repo.git.commit.call_args[0][2]
-    assert "Test Bot <bot@test.local>" in commit_author
     git_dao.repo.git.push.assert_called_once_with("-u", "origin", "main")
 
 

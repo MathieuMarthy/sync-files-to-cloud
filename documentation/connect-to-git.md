@@ -10,57 +10,61 @@ You can synchronize your local folders to any Git server (GitHub, GitLab, Gitea,
 
 ---
 
-#### 2. Configure Authentication (`credentials/git_credentials.json`)
+#### 2. Choose SSH or HTTPS: the repository URL decides
 
-To keep sensitive credentials secure and separate from your general synchronization settings, configure your authentication method in a single dedicated credentials file. You can authenticate using either an **HTTPS Personal Access Token (PAT)** or an **SSH Key**.
+- A URL starting with `git@…` or `ssh://` uses **SSH**.
+- A URL starting with `https://` uses an **access token**.
+
+Nothing rewrites one form into the other. Git never waits for input: a missing key, a key with a passphrase and no agent, or a missing token makes the sync fail with an error instead of hanging.
+
+In the folder dialog of the window, the **Test connection** row runs `git ls-remote` with the same settings as the sync and shows `OK` or the error.
 
 <details>
-<summary><b>Option A: HTTPS + Personal Access Token (Recommended for GitHub/GitLab)</b></summary>
+<summary><b>SSH</b></summary>
 
-##### Generating a Token on GitHub
-1. Go to **Settings** → **Developer Settings** → **Personal access tokens** → **Tokens (classic)** (or open this [direct link](https://github.com/settings/tokens)).
-2. Click **Generate new token (classic)**.
-3. Select the `repo` scope (which gives write access to private and public repositories).
-4. Generate and copy your token (e.g., `ghp_xxxxx...`).
+No credentials file is needed. Git uses your SSH agent, `~/.ssh/config` and the keys in `~/.ssh`, exactly like `git clone` in a terminal. Add your public key to your GitHub/GitLab account (or as a **Deploy Key** with write access on the repository).
 
-##### Generating a Token on GitLab
+To use a specific key for a host, set it in `~/.ssh/config`:
+
+```
+Host github.com
+    IdentityFile ~/.ssh/id_ed25519_backup
+```
+
+A key protected by a passphrase must be loaded in the agent (`ssh-add`), since the app cannot type it.
+</details>
+
+<details>
+<summary><b>HTTPS + access token</b></summary>
+
+##### Generating a token on GitHub
+1. Go to **Settings** → **Developer Settings** → **Personal access tokens** (or open this [direct link](https://github.com/settings/tokens)).
+2. Generate a token with write access to the repository (`repo` scope for a classic token, **Contents: Read and write** for a fine-grained one).
+
+##### Generating a token on GitLab
 1. Go to **Preferences** → **Access Tokens**.
-2. Name your token and grant the `write_repository` or `api` scope.
-3. Generate and copy the token.
+2. Grant the `write_repository` scope and copy the token.
 
-##### Configuration file setup
-Create a file named `git_credentials.json` inside the `credentials/` directory of this project:
-
-```json
-{
-  "auth_type": "token",
-  "username": "my-username",
-  "token": "ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-  "author_name": "Sync Files Bot",
-  "author_email": "sync-bot@local"
-}
-```
-*(Note: This token will be automatically applied to any HTTPS Git repository URL configured in `config.yaml`).*
-</details>
-
-<details>
-<summary><b>Option B: SSH Key</b></summary>
-
-If you prefer SSH authentication, ensure your public SSH key is added to your GitHub/GitLab account or configured as a **Deploy Key** on the destination repository.
-
-##### Configuration file setup
-Create a file named `git_credentials.json` inside the `credentials/` directory of this project specifying your private key path:
+##### Saving the token
+Paste it in the **Access token** field of the folder dialog: the field appears when the URL starts with `https://`. It is saved in `credentials/git_credentials.json`, never in `config.yaml`, under the host of the URL, so a GitHub token and a GitLab token live side by side:
 
 ```json
 {
-  "auth_type": "ssh",
-  "ssh_key_path": "/home/username/.ssh/id_ed25519",
-  "author_name": "Sync Files Bot",
-  "author_email": "sync-bot@local"
+  "tokens": {
+    "github.com": "ghp_xxxxxxxxxxxxxxxxxxxx",
+    "gitlab.com": "glpat-xxxxxxxxxxxxxxxx"
+  }
 }
 ```
-*(Note: You can omit `"ssh_key_path"` if your operating system's SSH agent already loads the key automatically).*
+
+Without a token for the host, git can still use a credential helper you configured (`git config credential.helper`).
+
+An older file with a single `"token"` (and `"username"`) still works for every host. Its `auth_type` and `ssh_key_path` keys are ignored: set a specific key in `~/.ssh/config` instead.
 </details>
+
+#### Commit author
+
+Commits use the `user.name` and `user.email` of the machine (`git config --global user.name "…"`). "Sync Files Bot" is used only for what is not configured.
 
 ---
 
@@ -95,5 +99,5 @@ sync:
 #### How Git Synchronization Works Under the Hood
 - On startup, the application clones a local working mirror of each configured repository into an excluded `.cache/git_repos/` directory.
 - During scheduled sync operations, it compares file MD5 hashes to detect modifications without redundant I/O operations.
-- New and modified files are staged (`git add`), committed with your designated author info (`git commit`), and pushed (`git push`) to the specified branch.
+- New and modified files are staged (`git add`), committed (`git commit`), and pushed (`git push`) to the specified branch.
 - Tokens and secrets are securely injected in memory during network communication and are never saved inside `.git/config` files on disk.

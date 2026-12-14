@@ -3,6 +3,7 @@ import json
 import logging
 import os.path
 import shutil
+import subprocess
 import urllib.parse
 from pathlib import Path
 
@@ -25,79 +26,99 @@ CREDENTIALS_PATH = "credentials/git_credentials.json"
 CACHE_DIR_PATH = ".cache/git_repos"
 
 
+def read_credentials() -> dict:
+    """{"tokens": {host: token}}; an old file has a single "token" (and "username") for every host."""
+    creds_file = utils.path(CREDENTIALS_PATH)
+    if not os.path.exists(creds_file):
+        return {}  # SSH needs none, HTTPS may use a git credential helper
+    try:
+        with open(creds_file, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception as e:
+        raise NoCredentialFileException(
+            f"Git: invalid credentials JSON file at {CREDENTIALS_PATH}: {e}"
+        )
+
+
+def is_https(url: str) -> bool:
+    """The URL picks the auth: http(s) uses a token, anything else (git@…, ssh://) uses SSH."""
+    return urllib.parse.urlsplit(url).scheme in ("http", "https")
+
+
+def token_for(url: str, creds: dict) -> str:
+    host = urllib.parse.urlsplit(url).hostname or ""
+    return creds.get("tokens", {}).get(host) or creds.get("token", "")
+
+
+def save_token(url: str, token: str):
+    """Stores the token under the URL's host, so tokens of several hosts live side by side."""
+    creds = read_credentials()
+    creds.setdefault("tokens", {})[urllib.parse.urlsplit(url).hostname] = token
+    creds_file = utils.path(CREDENTIALS_PATH)
+    tmp_path = creds_file + ".tmp"
+    with os.fdopen(os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        json.dump(creds, f, indent=2)
+    os.replace(tmp_path, creds_file)
+
+
+def _hide(text: str, token: str) -> str:
+    return text.replace(token, "********") if token else text
+
+
+def _auth(url: str, username: str, token: str) -> tuple[str, dict]:
+    """URL to give git, and an environment where git fails instead of waiting for input."""
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    if is_https(url):
+        return (GitCloudDAO._get_token_url(url, username, token) if token else url), env
+    # agent, ~/.ssh/config and ~/.ssh keys; BatchMode fails on a passphrase instead of hanging
+    env["GIT_SSH_COMMAND"] = (
+        env.get("GIT_SSH_COMMAND", "ssh") + " -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
+    )
+    return url, env
+
+
+def check_connection(url: str, token: str) -> str | None:
+    """Runs git ls-remote with the auth the sync would use: None if it works, else the error."""
+    try:
+        auth_url, env = _auth(url, read_credentials().get("username", ""), token)
+        subprocess.run(
+            ["git", "ls-remote", "--heads", auth_url],
+            env=env, capture_output=True, text=True, timeout=30, check=True,
+        )
+    except subprocess.CalledProcessError as e:
+        return _hide(e.stderr.strip() or str(e), token)
+    except (subprocess.TimeoutExpired, OSError, DaoException) as e:
+        return _hide(str(e), token)
+    return None
+
+
 class GitCloudDAO(CloudDAO):
     def __init__(self):
         super().__init__()
         self.repo = None
         self.repo_url = None
-        self.auth_type = None
-        self.ssh_key_path = None
         self.username = None
         self.token = None
+        self.token_in_url = False
         self.branch = "main"
-        self.author_name = "Sync Files Bot"
-        self.author_email = "bot@sync-files-to-cloud.local"
         self.local_repo_path = None
         self.git_env = {}
 
     def init_connection(self, can_open_connection_page: bool = False, folder=None):
-        creds_file = utils.path(CREDENTIALS_PATH)
-        if not os.path.exists(creds_file):
-            raise NoCredentialFileException(
-                f"Git: missing credentials file for authentication. Please provide the file at {CREDENTIALS_PATH}"
-            )
+        creds = read_credentials()
 
-        try:
-            with open(creds_file, "r", encoding="utf-8") as f:
-                config = json.load(f)
-        except Exception as e:
-            raise NoCredentialFileException(
-                f"Git: invalid credentials JSON file at {CREDENTIALS_PATH}: {e}"
-            )
-
-        self.repo_url = (folder and getattr(folder, "repository_url", None)) or config.get("repository_url")
+        self.repo_url = (folder and getattr(folder, "repository_url", None)) or creds.get("repository_url")
         if not self.repo_url:
             raise NoCredentialFileException(
                 f"Git: 'repository_url' is missing in config.yaml or {CREDENTIALS_PATH}"
             )
 
-        self.auth_type = config.get("auth_type", "none").lower()
-        self.branch = (folder and getattr(folder, "branch", None)) or config.get("branch", "main")
-        self.author_name = config.get("author_name", "Sync Files Bot")
-        self.author_email = config.get("author_email", "bot@sync-files-to-cloud.local")
-        self.ssh_key_path = config.get("ssh_key_path")
-        self.username = config.get("username", "")
-        self.token = config.get("token", "")
-
-        self.git_env = os.environ.copy()
-        auth_repo_url = self.repo_url
-
-        if self.auth_type == "ssh":
-            if self.ssh_key_path and os.path.exists(self.ssh_key_path):
-                self.git_env["GIT_SSH_COMMAND"] = (
-                    f'ssh -i "{self.ssh_key_path}" -o StrictHostKeyChecking=accept-new'
-                )
-            elif self.ssh_key_path and not os.path.exists(self.ssh_key_path):
-                raise DaoConnectionException(
-                    f"Git: SSH key file not found at {self.ssh_key_path}"
-                )
-            else:
-                self.git_env["GIT_SSH_COMMAND"] = (
-                    "ssh -o StrictHostKeyChecking=accept-new"
-                )
-        elif self.auth_type == "token":
-            if not self.token:
-                if not can_open_connection_page:
-                    raise AuthentificationRequiredException(
-                        "Git: token missing in credentials configuration"
-                    )
-                else:
-                    raise DaoConnectionException(
-                        f"Git: 'token' parameter is missing in {CREDENTIALS_PATH}"
-                    )
-            auth_repo_url = self._get_token_url(
-                self.repo_url, self.username, self.token
-            )
+        self.branch = (folder and getattr(folder, "branch", None)) or creds.get("branch", "main")
+        self.username = creds.get("username", "")
+        self.token = token_for(self.repo_url, creds) if is_https(self.repo_url) else ""
+        auth_repo_url, self.git_env = _auth(self.repo_url, self.username, self.token)
+        self.token_in_url = auth_repo_url != self.repo_url
 
         # Generate a unique cache directory for this repository URL
         url_hash = hashlib.md5(self.repo_url.encode("utf-8")).hexdigest()[:10]
@@ -158,20 +179,20 @@ class GitCloudDAO(CloudDAO):
                         self.repo.git.checkout("-b", self.branch)
 
             # Restore original clean URL in git config to prevent storing tokens on disk
-            if self.auth_type == "token":
+            if self.token_in_url:
                 self.repo.git.remote("set-url", "origin", self.repo_url)
+            self._fill_missing_author()
 
             logger.debug("Git: connection initialized successfully")
         except GitCommandError as e:
-            err_str = str(e)
-            if self.token and self.token in err_str:
-                err_str = err_str.replace(self.token, "********")
+            err_str = _hide(str(e), self.token)
             logger.error(f"Git connection/sync error: {err_str}")
 
             if (
                 "Authentication failed" in err_str
                 or "Permission denied" in err_str
                 or "Could not read from remote" in err_str
+                or "terminal prompts disabled" in err_str  # HTTPS without a token
             ):
                 if not can_open_connection_page:
                     raise AuthentificationRequiredException(
@@ -191,7 +212,16 @@ class GitCloudDAO(CloudDAO):
                     f"Git synchronization failed during init: {err_str}"
                 )
 
-    def _get_token_url(self, repo_url: str, username: str, token: str) -> str:
+    def _fill_missing_author(self):
+        """Commits use the machine's git user.name/user.email; the bot only fills what is missing."""
+        reader = self.repo.config_reader()
+        for key, default in (("name", "Sync Files Bot"), ("email", "bot@sync-files-to-cloud.local")):
+            if not reader.get_value("user", key, ""):
+                self.git_env.setdefault(f"GIT_AUTHOR_{key.upper()}", default)
+                self.git_env.setdefault(f"GIT_COMMITTER_{key.upper()}", default)
+
+    @staticmethod
+    def _get_token_url(repo_url: str, username: str, token: str) -> str:
         """Inject username and token into HTTPS repo URL securely in memory."""
         if not repo_url.startswith("http://") and not repo_url.startswith("https://"):
             return repo_url
@@ -267,28 +297,23 @@ class GitCloudDAO(CloudDAO):
                     )
                     return
 
-                author = f"{self.author_name} <{self.author_email}>"
-                self.repo.git.commit("-m", commit_msg, f"--author={author}")
+                self.repo.git.commit("-m", commit_msg)
                 logger.debug(f"Git: committed changes with message: '{commit_msg}'")
 
-                auth_repo_url = self.repo_url
-                if self.auth_type == "token":
-                    auth_repo_url = self._get_token_url(
-                        self.repo_url, self.username, self.token
+                if self.token_in_url:
+                    self.repo.git.remote(
+                        "set-url", "origin", self._get_token_url(self.repo_url, self.username, self.token)
                     )
-                    self.repo.git.remote("set-url", "origin", auth_repo_url)
 
                 try:
                     self.repo.git.push("-u", "origin", self.branch)
                     logger.info(f"Git: pushed commit successfully to {self.branch}")
                 finally:
-                    if self.auth_type == "token":
+                    if self.token_in_url:
                         self.repo.git.remote("set-url", "origin", self.repo_url)
 
         except GitCommandError as e:
-            err_str = str(e)
-            if self.token and self.token in err_str:
-                err_str = err_str.replace(self.token, "********")
+            err_str = _hide(str(e), self.token)
             logger.error(f"Git error during commit/push: {err_str}")
             if (
                 "Could not resolve host" in err_str

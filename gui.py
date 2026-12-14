@@ -5,6 +5,7 @@ state.json and sync_now/, so closing it stops nothing.
 """
 
 import os
+import threading
 
 import gi
 
@@ -14,7 +15,9 @@ from gi.repository import Adw, GLib, Gtk  # noqa: E402
 
 from config import FoldersConfig, ProjectConfig  # noqa: E402
 from src import utils  # noqa: E402
+from src.dao import gitCloudDAO  # noqa: E402
 from src.exceptions.ConfigException import ConfigException  # noqa: E402
+from src.exceptions.DaoException import DaoException  # noqa: E402
 from src.models.sync_parameters import CloudProvider, FolderParameter  # noqa: E402
 from src.services import ConfigService, StateService  # noqa: E402
 
@@ -78,6 +81,18 @@ class FolderDialog(Adw.Dialog):
         self.repository_url = Adw.EntryRow(
             title="Git repository URL", text=(folder.repository_url or "") if folder else ""
         )
+        self.saved_token = ""
+        if folder and folder.repository_url:
+            try:
+                self.saved_token = gitCloudDAO.token_for(folder.repository_url, gitCloudDAO.read_credentials())
+            except DaoException:  # unreadable credentials file: the token can be typed again
+                pass
+        self.token = Adw.PasswordEntryRow(title="Access token (kept in credentials/, not config.yaml)")
+        self.token.set_text(self.saved_token)
+        self.test_button = Gtk.Button(label="Test", valign=Gtk.Align.CENTER)
+        self.test_button.connect("clicked", lambda _button: self._test_connection())
+        self.test_row = Adw.ActionRow(title="Test connection", use_markup=False)
+        self.test_row.add_suffix(self.test_button)
         self.branch = Adw.EntryRow(title="Git branch", text=(folder.branch or "") if folder else "main")
         keep = folder.keep_versions if folder else None
         self.keep_versions = Adw.EntryRow(
@@ -91,13 +106,15 @@ class FolderDialog(Adw.Dialog):
         group = Adw.PreferencesGroup()
         for row in (
             self.name, self.provider, self.local_path, self.remote_path, self.interval, self.compress,
-            self.two_way, self.exclude, self.repository_url, self.branch, self.keep_versions, self.temp_dir,
+            self.two_way, self.exclude, self.repository_url, self.token, self.test_row,
+            self.branch, self.keep_versions, self.temp_dir,
         ):
             group.add(row)
         page = Adw.PreferencesPage()
         page.add(group)
 
         self.provider.connect("notify::selected", lambda *_: self._show_provider_rows())
+        self.repository_url.connect("changed", lambda *_: self._show_provider_rows())
         self._show_provider_rows()
 
         save = Gtk.Button(label="Save")
@@ -118,6 +135,8 @@ class FolderDialog(Adw.Dialog):
         is_git = self._provider() == CloudProvider.GIT.value
         self.repository_url.set_visible(is_git)
         self.branch.set_visible(is_git)
+        self.test_row.set_visible(is_git)
+        self.token.set_visible(is_git and gitCloudDAO.is_https(self.repository_url.get_text().strip()))
         self.keep_versions.set_visible(self._provider() == CloudProvider.PROTON_DRIVE.value)
 
     def _browse(self):
@@ -130,6 +149,21 @@ class FolderDialog(Adw.Dialog):
             self.local_path.set_text("; ".join(paths))
 
         Gtk.FileDialog().select_folder(self.get_root(), None, on_done)
+
+    def _test_connection(self):
+        url = self.repository_url.get_text().strip()
+        token = self.token.get_text().strip() if gitCloudDAO.is_https(url) else ""
+        self.test_button.set_sensitive(False)
+        self.test_row.set_subtitle("Testing…")
+
+        def show(error):
+            self.test_row.set_subtitle(f"Failed: {error}" if error else "OK")
+            self.test_button.set_sensitive(True)
+
+        # git ls-remote can take seconds: keep the window responsive
+        threading.Thread(
+            target=lambda: GLib.idle_add(show, gitCloudDAO.check_connection(url, token)), daemon=True
+        ).start()
 
     def _fail(self, message: str):
         self.error.set_title(message)
@@ -153,6 +187,12 @@ class FolderDialog(Adw.Dialog):
         if self._provider() == CloudProvider.GIT.value:
             entry["repository_url"] = self.repository_url.get_text().strip()
             entry["branch"] = self.branch.get_text().strip() or "main"
+            token = self.token.get_text().strip()
+            if gitCloudDAO.is_https(entry["repository_url"]) and token and token != self.saved_token:
+                try:
+                    gitCloudDAO.save_token(entry["repository_url"], token)
+                except (DaoException, OSError) as e:
+                    return self._fail(f"Could not save the token: {e}")
         keep = self.keep_versions.get_text().strip()
         if self._provider() == CloudProvider.PROTON_DRIVE.value and keep:
             if not keep.isdigit():
